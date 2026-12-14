@@ -117,6 +117,7 @@ def run_page():
     check("발사·조준 입력(포인터)", lambda: (has("pointerdown"), has("pointermove"), has("touch-action")))
     check("키보드 조작", lambda: (has("ArrowLeft"), has("ArrowRight"), has("' '")))
     check("NEXT 미리보기 + 교체", lambda: (has("drawNext"), has("swap")))
+    check("색 교체는 NEXT 구슬을 직접 눌렀을 때만", lambda: _swap_only_on_next(html))
     check("대포/발사대 그리기", lambda: _has_any(html, ["drawLauncher", "cannon"]))
     check("3개 이상 터뜨리기 규칙", lambda: has("cluster.length >= 3"))
     check("매달린 방울 낙하", lambda: _has_any(html, ["detachedCells", "dropped"]))
@@ -162,6 +163,30 @@ def run_page():
     check("낙하·연쇄 이름표(GREAT/NICE)", lambda: has("comboLabel") and has("GREAT!"))
     check("마감선 경고 연출(붉은 조임+BGM 템포)", lambda: has("drawDangerVignette") and has("tempo"))
     check("보드에 없는 색은 장전하지 않음", lambda: has("colorsOnBoard") and has("alive.indexOf"))
+
+
+def _swap_only_on_next(html):
+    """색 교체는 NEXT 구슬 히트박스에서만. 대포·보드에서 swap() 가 불리면 안 된다."""
+    import re
+
+    for name in ("nextHit", "fireZone"):
+        assert name in html, f"{name} 판정 없음"
+    assert "nearLauncher(p) || nearNext(p)" not in html, "대포 주변에서도 색이 바뀌는 조건이 남아 있음"
+
+    def body(marker):
+        i = html.index(marker)
+        j = html.index("\n  });", i)
+        return html[i:j]
+
+    down = body("cv.addEventListener('pointerdown'")
+    assert "swap" not in down, "pointerdown 에서 곷로 색을 바꾸고 있음(대포·보드를 누를 때도 바뀜)"
+    assert "inNextHit" in down and "inFireZone" in down, "누른 위치를 NEXT/대포로 나누지 않음"
+
+    i = html.index("function endDrag(e)")
+    up = html[i:html.index("cv.addEventListener('pointerup', endDrag)", i)]
+    assert "inNextHit" in up and "swap()" in up, "손을 뗐을 때 NEXT 판정을 거쳐 교체하지 않음"
+    assert "fire()" in up, "대포를 눌렀을 때 발사하지 않음"
+    assert up.index("inNextHit") < up.index("swap()"), "NEXT 판정보다 교체가 먼저 일어남"
 
 
 def _all_sounds(html):

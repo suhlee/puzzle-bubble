@@ -80,6 +80,82 @@ def main() -> None:
         after = page.evaluate("() => ({c: __PB__.S.current, n: __PB__.S.next})")
         ok(after["c"] == before["n"] and after["n"] == before["c"], "NEXT 방울을 누르면 자리가 바뀐다")
 
+        print("[3b] 색 교체는 NEXT 구슬을 직접 눌렀을 때만")
+        page.evaluate("() => { __PB__.startStage(0); }")
+        page.wait_for_timeout(250)
+        geo = page.evaluate("() => ({cx: __PB__.L.cannonX, cy: __PB__.L.cannonY, r: __PB__.L.r,"
+                            " nx: __PB__.L.nextX, ny: __PB__.L.nextY, nr: __PB__.L.nextR})")
+
+        def settle():
+            try:
+                page.wait_for_function("() => !__PB__.S.shot", timeout=3000)
+            except Exception:
+                pass
+
+        def pair():
+            """현재 1 · 다음 2 로 고정해 두면, 교체됐는지 한 번에 알아볼 수 있다."""
+            page.evaluate("() => { const S = __PB__.S; S.current = 1; S.next = 2; }")
+
+        def state():
+            return page.evaluate("() => ({c: __PB__.S.current, n: __PB__.S.next, shots: __PB__.S.shots,"
+                                 " aim: __PB__.S.aim, flying: __PB__.S.shot ? __PB__.S.shot.color : null})")
+
+        # ① 대포를 톡 누르면 색은 그대로, 지금 각도로 한 발 (연사하려고 다시 터치하는 동작)
+        settle()
+        pair()
+        page.evaluate("() => { __PB__.S.aim = 0; __PB__.S.aimTarget = 0; }")
+        b0 = state()
+        page.mouse.click(*canvas_point(page, geo["cx"], geo["cy"]))
+        page.wait_for_timeout(120)
+        a0 = state()
+        ok(a0["flying"] == 1, "대포를 누르면 지금 구슬(1)이 나간다 — 색이 바뀌지 않았다")
+        ok(a0["c"] == 2, f"대포를 눌러도 다음 구슬(2)이 그대로 장전된다 (current={a0['c']})")
+        ok(a0["shots"] == b0["shots"] + 1, f"대포를 톡 누르면 바로 한 발 ({b0['shots']} → {a0['shots']})")
+        ok(abs(a0["aim"] - b0["aim"]) < 0.001, "대포를 눌러도 조준 각도가 그대로다")
+
+        # ② 손 떼고 다시 톡 — 같은 각도로 한 발 더, 역시 색은 그대로
+        settle()
+        pair()
+        b1 = state()
+        page.mouse.click(*canvas_point(page, geo["cx"] + geo["r"] * 0.4, geo["cy"] + geo["r"] * 0.6))
+        page.wait_for_timeout(120)
+        a1 = state()
+        ok(a1["flying"] == 1 and a1["c"] == 2, "대포 옆을 다시 눌러도 색이 바뀌지 않고 한 발 더")
+        ok(a1["shots"] == b1["shots"] + 1, f"다시 톡 누르면 또 한 발 ({a1['shots']}발째)")
+        ok(abs(a1["aim"] - b1["aim"]) < 0.001, "연사해도 각도가 유지된다")
+
+        # ③ 보드 아래쪽(조준 영역)을 눌러도 색은 그대로 — 그 방향으로 겨누고 쏜다
+        settle()
+        pair()
+        b2 = state()
+        page.mouse.click(*canvas_point(page, geo["cx"], geo["cy"] - geo["r"] * 6))
+        page.wait_for_timeout(120)
+        a2 = state()
+        ok(a2["flying"] == 1 and a2["c"] == 2, "보드 쪽을 눌러도 색이 바뀌지 않는다")
+        ok(a2["shots"] == b2["shots"] + 1, "보드를 누르면 그 방향으로 한 발 나간다")
+        ok(abs(a2["aim"]) < 0.06, f"누른 자리(정중앙)로 겨눈다 (aim {a2['aim']:+.2f})")
+
+        # ④ NEXT 옆·아래 먼 곳(교체 버튼 밖)은 교체가 아니다
+        for label, dx, dy in (("오른쪽 3칸", geo["nr"] * 3, 0), ("아래 3칸", 0, geo["nr"] * 3)):
+            settle()
+            pair()
+            page.mouse.click(*canvas_point(page, geo["nx"] + dx, geo["ny"] + dy))
+            page.wait_for_timeout(120)
+            st2 = state()
+            ok(st2["flying"] == 1 and st2["c"] == 2, f"NEXT {label}을 눌러도 색이 바뀌지 않는다")
+
+        # ⑤ ⇄ 배지(NEXT 위)를 누르면 교체된다
+        settle()
+        pair()
+        b3 = state()
+        page.mouse.click(*canvas_point(page, geo["nx"], geo["ny"] - geo["nr"] * 1.4))
+        page.wait_for_timeout(150)
+        badge = state()
+        pulse = page.evaluate("() => __PB__.S.nextPulse")
+        ok(badge["c"] == 2 and badge["n"] == 1, f"NEXT 위 ⇄ 배지를 눌러도 교체된다 (current={badge['c']}, next={badge['n']})")
+        ok(badge["shots"] == b3["shots"], "교체할 때는 발사되지 않는다")
+        ok(pulse > 0, "교체되면 NEXT 버튼이 톡 튄다")
+
         print("[4] 오래 플레이 (무작위 60발)")
         page.evaluate("() => { __PB__.S.easy = true; }")
         total_popped = 0

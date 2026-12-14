@@ -464,6 +464,25 @@
     return Math.max(0, Math.floor((pending || 0) / GARBAGE_ROW));
   }
 
+  /* ---------------------------------------------------------- 입력 히트박스
+   * 색 교체 버튼은 NEXT 구슬 하나뿐이다. 대포 받침은 '지금 각도 그대로 한 발',
+   * 보드는 조준 영역이라 어느 쪽도 현재/다음 구슬을 바꾸지 않는다.
+   * 좌표는 화면 픽셀을 그대로 받는다(반지름도 픽셀).
+   */
+
+  /* NEXT 구슬 + 위의 ⇄ 배지·아래의 NEXT 글자까지 — 이 안을 직접 눌렀을 때만 색 교체 */
+  function nextHit(x, y, nx, ny, nr) {
+    var dx = x - nx, dy = y - ny;
+    if (dx * dx + dy * dy <= (nr * 1.12) * (nr * 1.12)) return true;
+    return Math.abs(dx) <= nr * 1.05 && dy >= -nr * 1.95 && dy <= nr * 2.05;
+  }
+
+  /* 대포 받침 — 색은 그대로 두고 바로 한 발(같은 각도 연사) */
+  function fireZone(x, y, cx, cy, r) {
+    var dx = (x - cx) / (r * 1.85), dy = (y - cy) / (r * 1.85);
+    return dx * dx + dy * dy <= 1;
+  }
+
   var API = {
     COLS: COLS, ROWS: ROWS, ROW_H: ROW_H, DANGER_ROW: DANGER_ROW,
     PALETTE: PALETTE, STAGES: STAGES,
@@ -481,6 +500,7 @@
     stageDropSec: stageDropSec, dropWarning: dropWarning, comboLabel: comboLabel,
     attackFor: attackFor, encodeBoard: encodeBoard, decodeBoard: decodeBoard,
     dangerLevel: dangerLevel, pushGarbage: pushGarbage, garbageRows: garbageRows,
+    nextHit: nextHit, fireZone: fireZone,
     colorOf: function (id) { return PALETTE[id - 1] || PALETTE[0]; }
   };
 

@@ -125,6 +125,9 @@
     aim: 0,
     aimTarget: 0,
     dragging: false,
+    tapFire: null,              // 대포 받침을 톡 누른 채(각도 유지 연사)
+    nextPress: null,            // NEXT 구슬을 누른 채(손을 떼면 교체)
+    nextPulse: 0,               // NEXT 교체 버튼이 눌린 표시
     shot: null,
     poppers: [], fallers: [], sparks: [], popups: [], banners: [], trail: [], impacts: [], attackFx: [],
     placeFx: null,
@@ -825,6 +828,9 @@
 
   function drawNext() {
     var x = L.nextX, y = L.nextY, r = L.nextR;
+    var pulse = S.nextPulse > 0 ? 1 + 0.16 * Math.sin(S.nextPulse * Math.PI) : 1;
+    ctx.save();
+    if (pulse !== 1) { ctx.translate(x, y); ctx.scale(pulse, pulse); ctx.translate(-x, -y); }
     // 유리 돔
     ctx.save();
     var g = ctx.createRadialGradient(x - r * 0.3, y - r * 0.4, r * 0.1, x, y, r * 1.2);
@@ -850,6 +856,7 @@
     ctx.font = '400 ' + Math.max(10, r * 0.7) + 'px Jua, Pretendard, sans-serif';
     ctx.fillStyle = 'rgba(150,235,255,0.85)';
     ctx.fillText('⇄', x + r * 0.02, y - r * 1.18);
+    ctx.restore();
     ctx.restore();
   }
 
@@ -1556,11 +1563,15 @@
     if (immediate) S.aim = S.aimTarget;
   }
 
-  function nearLauncher(p) {
-    return Math.hypot(p.x - L.cannonX, p.y - L.cannonY) < L.r * 1.9;
+  /* 발사대(대포 받침) — 톡 누르면 지금 각도 그대로 한 발. 여기서는 절대 색이 바뀌지 않는다. */
+  function inFireZone(p) {
+    return C.fireZone(p.x, p.y, L.cannonX, L.cannonY, L.r);
   }
-  function nearNext(p) {
-    return Math.hypot(p.x - L.nextX, p.y - L.nextY) < L.nextR * 1.35;
+
+  /* 색 교체 버튼은 NEXT 구슬 하나뿐 — 유리 돔 안의 다음 구슬과 그 위 ⇄ 배지·아래 NEXT 글자까지.
+     대포 주변·보드·하단 어디를 눌러도 여기에 들어오지 않으므로 색이 바뀌지 않는다. */
+  function inNextHit(p) {
+    return C.nextHit(p.x, p.y, L.nextX, L.nextY, L.nextR);
   }
 
   function swap() {
@@ -1568,6 +1579,7 @@
     var t = S.current;
     S.current = S.next;
     S.next = t;
+    S.nextPulse = 1;                   // 버튼이 눌린 걸 알아보게 톡 튀는 표시
     Snd.play('pop', { volume: 0.35, rate: 1.5 });
     S.placeFx = null;
   }
@@ -1577,19 +1589,51 @@
     if (S.overlay) return;
     if (S.phase !== 'playing') return;
     var p = pointer(e);
-    if (nearLauncher(p) || nearNext(p)) { if (!S.shot) swap(); return; }
+    S.tapFire = null;
+    S.nextPress = null;
+    if (inNextHit(p)) {                // NEXT 구슬을 직접 눌렀을 때만 — 손을 떼며 교체
+      S.nextPress = { id: e.pointerId, x: p.x, y: p.y };
+      return;
+    }
+    if (inFireZone(p)) {               // 대포를 톡 누르면 각도를 건드리지 않고 바로 한 발(연사)
+      S.tapFire = { id: e.pointerId, x: p.x, y: p.y };
+      return;
+    }
     S.dragging = true;
     setAimTarget(aimAt(p), true);      // 처음 닿은 순간 바로 그 방향으로 — 손가락이 곧 조준
     try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   });
 
   cv.addEventListener('pointermove', function (e) {
+    if (S.tapFire) {                   // 받침에서 끌기 시작하면 그때부터 조준
+      var q = pointer(e);
+      if (Math.hypot(q.x - S.tapFire.x, q.y - S.tapFire.y) > L.r * 0.75) {
+        S.tapFire = null;
+        S.dragging = true;
+        setAimTarget(aimAt(q), true);
+        try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+      }
+      return;
+    }
     if (!S.dragging) return;
     if (S.phase !== 'playing') return;
     setAimTarget(aimAt(pointer(e)));
   });
 
   function endDrag(e) {
+    if (S.nextPress) {                 // NEXT 를 톡 눌렀다 뗀 그 순간에만 교체
+      var np = S.nextPress;
+      S.nextPress = null;
+      var p = pointer(e);
+      if (Math.hypot(p.x - np.x, p.y - np.y) <= L.r * 0.9 && inNextHit(p)) swap();
+      return;
+    }
+    if (S.tapFire) {                   // 각도 그대로 한 발
+      S.tapFire = null;
+      if (S.overlay || S.phase !== 'playing') return;
+      fire();
+      return;
+    }
     if (!S.dragging) return;
     S.dragging = false;
     if (S.phase !== 'playing') return;
@@ -1598,7 +1642,11 @@
     fire();
   }
   cv.addEventListener('pointerup', endDrag);
-  cv.addEventListener('pointercancel', function () { S.dragging = false; });
+  cv.addEventListener('pointercancel', function () {
+    S.dragging = false;
+    S.tapFire = null;
+    S.nextPress = null;
+  });
 
   document.addEventListener('keydown', function (e) {
     if (S.overlay === 'ov-pause' && (e.key === 'p' || e.key === 'Escape')) { resume(); return; }
@@ -2587,6 +2635,7 @@
       else S.aim += d * (1 - Math.exp(-AIM_FOLLOW * dt));
     }
     if (S.recoil > 0) S.recoil = Math.max(0, S.recoil - dt * 7);
+    if (S.nextPulse > 0) S.nextPulse = Math.max(0, S.nextPulse - dt * 4);
     if (S.shot) updateShot(dt);
     updateFx(dt);
     updateVs(dt);

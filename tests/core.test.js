@@ -302,5 +302,30 @@
     eq('6개 팡 GREAT', C.comboLabel(6, 0, 1), 'GREAT!');
   })();
 
+  /* ---------------------------------------------------------- 입력 히트박스 (색 교체는 NEXT 만) */
+  (function () {
+    // 실제 배치와 같은 비율: 반지름 r=20, NEXT 는 대포에서 오른쪽으로 4.35r, 반지름 0.88r
+    var r = 20, cx = 200, cy = 600;
+    var nx = cx + 4.35 * r, ny = cy - 0.15 * r, nr = 0.88 * r;
+    ok('NEXT 구슬 한가운데를 누르면 교체', C.nextHit(nx, ny, nx, ny, nr));
+    ok('NEXT 구슬 톡 옆(1.0r)도 교체', C.nextHit(nx + nr * 0.9, ny, nx, ny, nr));
+    ok('위의 ⇄ 배지도 교체', C.nextHit(nx, ny - nr * 1.5, nx, ny, nr));
+    ok('아래 NEXT 글자도 교체', C.nextHit(nx, ny + nr * 1.6, nx, ny, nr));
+    ok('NEXT 옆 1.3칸은 교체 아님', C.nextHit(nx + nr * 1.3, ny, nx, ny, nr) === false);
+    ok('NEXT 위·아래 멀리는 교체 아님',
+       C.nextHit(nx, ny - nr * 3, nx, ny, nr) === false && C.nextHit(nx, ny + nr * 3.2, nx, ny, nr) === false);
+    ok('대포 한가운데는 교체 아님', C.nextHit(cx, cy, nx, ny, nr) === false);
+    ok('대포 주변(±1.8r)도 교체 아님',
+       C.nextHit(cx, cy - r * 1.8, nx, ny, nr) === false && C.nextHit(cx - r * 1.6, cy, nx, ny, nr) === false);
+    ok('보드 아래·하단 가장자리도 교체 아님',
+       C.nextHit(cx, cy - r * 6, nx, ny, nr) === false && C.nextHit(cx + r * 2.6, cy + r * 0.4, nx, ny, nr) === false);
+
+    ok('대포 한가운데는 발사 영역', C.fireZone(cx, cy, cx, cy, r));
+    ok('대포 받침 아래쪽도 발사 영역', C.fireZone(cx, cy + r * 1.5, cx, cy, r));
+    ok('NEXT 구슬은 발사 영역 아님', C.fireZone(nx, ny, cx, cy, r) === false);
+    ok('보드 쪽은 발사 영역 아님', C.fireZone(cx, cy - r * 5, cx, cy, r) === false);
+    ok('대포에서 먼 하단 가장자리도 발사 영역 아님', C.fireZone(cx - r * 3.5, cy + r * 0.5, cx, cy, r) === false);
+  })();
+
   globalThis.__TEST_RESULT__ = { passed: passed, failed: failed, cases: cases, total: passed + failed.length };
 })();
