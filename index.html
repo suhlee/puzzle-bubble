@@ -970,9 +970,9 @@ h2 { font-family: 'Jua', sans-serif; font-weight: 400; font-size: 27px; margin: 
     L.dangerY = L.top + (1 + (DANGER_ROW + 0.5) * ROW_H) * r;
     L.cannonX = L.left + COLS * r;
     L.cannonY = L.top + (1 + (DANGER_ROW + 1) * ROW_H + 4.25) * r;
-    L.nextX = L.cannonX + r * 3.55;
+    L.nextX = L.cannonX + r * 4.35;
     L.nextY = L.cannonY - r * 0.15;
-    L.nextR = r * 0.92;
+    L.nextR = r * 0.88;
     spriteCache = {};
     makeBg();
   }
@@ -1422,6 +1422,9 @@ h2 { font-family: 'Jua', sans-serif; font-weight: 400; font-size: 27px; margin: 
     var cx = L.cannonX, cy = L.cannonY, r = L.r;
     var baseR = r * 1.7;
 
+    // NEXT 는 포신 뒤에 둔다 — 크게 기울였을 때 총구의 방울이 그 앞을 지나간다
+    drawNext();
+
     // 받침 그림자
     ctx.save();
     var sh = ctx.createRadialGradient(cx, cy + baseR * 0.62, r * 0.2, cx, cy + baseR * 0.62, r * 2.3);
@@ -1585,8 +1588,6 @@ h2 { font-family: 'Jua', sans-serif; font-weight: 400; font-size: 27px; margin: 
     var sp = spriteFor(S.current, r);
     ctx.drawImage(sp.cv, -sp.size / 2, by - sp.size / 2, sp.size, sp.size);
     ctx.restore();
-
-    drawNext();
   }
 
   function drawNext() {
