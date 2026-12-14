@@ -152,6 +152,10 @@ def main() -> None:
         ga = a.evaluate("() => __PB__.C.encodeBoard(__PB__.S.grid)")
         gb = bb.evaluate("() => __PB__.C.encodeBoard(__PB__.S.grid)")
         ok(ga == gb, "두 사람의 시작 보드가 같다(같은 시드)")
+        # 이 점검은 대전 배관(방·준비·동기화·방해·승패)을 보는 것이라
+        # 10초 자동 발사와 천장 낙하의 시간 압박은 잠시 꺼 둔다(제품 기본값은 켜짐)
+        for pg in (a, bb):
+            pg.evaluate("() => { __PB__.S.timeLimit = false; __PB__.S.dropSec = 9999; }")
 
         print("[4] 왼쪽 위 상대 미니 보드")
         ok(a.is_visible("#foe"), "A 화면 왼쪽 위에 상대 패널")
