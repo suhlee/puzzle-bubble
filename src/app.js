@@ -10,6 +10,15 @@
   var COLS = C.COLS, ROW_H = C.ROW_H, DANGER_ROW = C.DANGER_ROW;
   var TAU = Math.PI * 2;
 
+  /* 탄속 — 원작 퍼즐 버블처럼 한 발은 거리와 상관없이 늘 같은 속도로 날아간다.
+     단위는 '방울 반지름 = 1'. 총구에서 천장까지가 약 23이라 곧바로 쏘면 0.38초,
+     벽에 여러 번 튕겨 경로가 길어져도 1.1초를 넘지 않는다. */
+  var SHOT_SPEED = 60;        // 단위/초
+  var SHOT_MIN_TIME = 0.09;   // 아주 가까운 발이 순간이동처럼 보이지 않게 하는 하한
+  var SHOT_MAX_TIME = 1.1;    // 튕김이 많은 먼 경로의 상한
+  var AIM_FOLLOW = 40;        // 조준이 손가락을 따라붙는 빠르기(1/초)
+  var MUZZLE_LEN = 3.9;       // 대포 중심 → 총구의 방울 중심까지(반지름 단위)
+
   var $ = function (id) { return document.getElementById(id); };
   var clamp = function (v, a, b) { return v < a ? a : v > b ? b : v; };
   var lerp = function (a, b, t) { return a + (b - a) * t; };
@@ -107,10 +116,12 @@
     best: store.num(K.best, 0),
     arcadeBest: store.num(K.arcadeBest, 0),
     aim: 0,
+    aimTarget: 0,
     dragging: false,
     shot: null,
-    poppers: [], fallers: [], sparks: [], popups: [], banners: [], trail: [],
+    poppers: [], fallers: [], sparks: [], popups: [], banners: [], trail: [], impacts: [],
     placeFx: null,
+    recoil: 0,
     pushT: 0,
     shake: 0,
     t: 0,
@@ -168,7 +179,15 @@
   function toScreen(p) { return { x: L.left + p.x * L.r, y: L.top + p.y * L.r }; }
   function toUnit(px, py) { return { x: (px - L.left) / L.r, y: (py - L.top) / L.r }; }
   function cellScreen(r, c) { return toScreen(C.cellPos(r, c)); }
-  function muzzleUnit() { return { x: COLS, y: (L.cannonY - L.top) / L.r - 3.9 }; }
+  /* 총구(장전된 방울의 중심) — 대포가 기울면 그 끝도 같이 움직인다.
+     방울은 늘 이 점에서 출발하므로 그려진 총구와 발사 지점이 어긋나지 않는다. */
+  function muzzleUnit(ang) {
+    var a = ang == null ? S.aim : ang;
+    return {
+      x: COLS + Math.sin(a) * MUZZLE_LEN,
+      y: (L.cannonY - L.top) / L.r - Math.cos(a) * MUZZLE_LEN
+    };
+  }
 
   /* ------------------------------------------------------- 방울 스프라이트 */
   var spriteCache = {};
@@ -197,6 +216,20 @@
     if (alpha != null) ctx.globalAlpha = alpha;
     if (rot) { ctx.translate(x, y); ctx.rotate(rot); x = 0; y = 0; }
     ctx.drawImage(sprite.cv, x - sz / 2, y - sz / 2, sz, sz);
+    ctx.restore();
+  }
+
+  /* 방울이 칸에 '딱' 꽂히는 순간 — 날아온 방향으로 살짝 눌렸다가 튕겨 돌아온다 */
+  function drawSquashBubble(id, x, y, fx) {
+    var k = clamp(fx.age / fx.dur, 0, 1);
+    var e = Math.exp(-5.2 * k) * Math.cos(k * Math.PI * 2.6);   // 1 → 0 으로 잦아드는 진동
+    var sq = 0.2 * e;
+    var sp = spriteFor(id, L.r);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(fx.ang || 0);
+    ctx.scale(1 + sq, 1 - sq);
+    ctx.drawImage(sp.cv, -sp.size / 2, -sp.size / 2, sp.size, sp.size);
     ctx.restore();
   }
 
@@ -458,12 +491,8 @@
         var id = S.grid[r][c];
         if (id == null) continue;
         var p = cellScreen(r, c);
-        var scale = 1;
-        if (S.placeFx && S.placeFx.r === r && S.placeFx.c === c && S.placeFx.t > 0) {
-          var k = S.placeFx.t / 0.22;
-          scale = 1 + 0.16 * Math.sin(k * Math.PI);
-        }
-        drawSprite(spriteFor(id, L.r), p.x, p.y, scale);
+        if (S.placeFx && S.placeFx.r === r && S.placeFx.c === c) drawSquashBubble(id, p.x, p.y, S.placeFx);
+        else drawSprite(spriteFor(id, L.r), p.x, p.y);
       }
     }
     ctx.restore();
@@ -495,7 +524,9 @@
 
   /* --------------------------------------------------------------- 조준선 */
   function drawAim() {
-    if (!S.grid || S.phase !== 'playing' || S.shot) return;
+    if (!S.grid || S.phase !== 'playing') return;
+    // 방울이 날아가는 동안에도 다음 발을 미리 겨눌 수 있다 — 그때는 흐리게
+    var dim = S.shot ? 0.4 : 1;
     var m = muzzleUnit();
     var maxB = S.easy ? 6 : 3;
     var tr = C.traceShot(S.grid, m.x, m.y, S.aim, maxB);
@@ -523,14 +554,14 @@
       var rad = Math.max(1.4, L.r * 0.13 * (0.55 + fade * 0.6));
       ctx.beginPath();
       ctx.arc(dots[j].x, dots[j].y, rad, 0, TAU);
-      ctx.fillStyle = rgba(col.mid, 0.25 + fade * 0.5);
+      ctx.fillStyle = rgba(col.mid, (0.25 + fade * 0.5) * dim);
       ctx.fill();
     }
 
     if (!tr.cell) {
       // 튕김이 너무 많아 착탄 지점을 못 그리는 드문 경우
       var last = pts[pts.length - 1];
-      ctx.fillStyle = 'rgba(255,160,170,0.8)';
+      ctx.fillStyle = 'rgba(255,160,170,' + (0.8 * dim) + ')';
       ctx.font = '600 ' + Math.max(10, L.r * 0.6) + 'px Pretendard, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('?', last.x, last.y);
@@ -544,7 +575,7 @@
     ctx.save();
     ctx.setLineDash([L.r * 0.3, L.r * 0.22]);
     ctx.lineWidth = Math.max(1.2, L.r * 0.09);
-    ctx.strokeStyle = rgba(col.light, 0.55 + pulse * 0.3);
+    ctx.strokeStyle = rgba(col.light, (0.55 + pulse * 0.3) * dim);
     ctx.beginPath();
     ctx.arc(target.x, target.y, L.r * (0.92 + pulse * 0.08), 0, TAU);
     ctx.stroke();
@@ -553,7 +584,7 @@
     // 쉬운 조준: 여기에 놓이는 방울 모습 + 터질 방울들 표시
     // 여기에 놓일 방울의 유령 — 반투명 유리처럼 보이게
     ctx.save();
-    ctx.globalAlpha = S.easy ? 0.62 : 0.42;
+    ctx.globalAlpha = (S.easy ? 0.62 : 0.42) * dim;
     drawSprite(spriteFor(S.current, L.r), target.x, target.y, 0.96);
     ctx.restore();
 
@@ -562,7 +593,7 @@
       if (match.length) {
         ctx.save();
         ctx.lineWidth = Math.max(1.5, L.r * 0.11);
-        ctx.strokeStyle = 'rgba(255,255,255,' + (0.35 + pulse * 0.35) + ')';
+        ctx.strokeStyle = 'rgba(255,255,255,' + ((0.35 + pulse * 0.35) * dim) + ')';
         for (var k = 0; k < match.length; k++) {
           var mp = cellScreen(match[k][0], match[k][1]);
           ctx.beginPath();
@@ -653,6 +684,7 @@
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(S.aim);
+    ctx.translate(0, (S.recoil || 0) * r * 0.45);   // 발사 반동 — 총신이 살짝 젖혀진다
     var w0 = r * 1.5, w1 = r * 1.12, bh = r * 3.6;
 
     // 스프링
@@ -805,6 +837,23 @@
     }
   }
 
+  function spawnImpact(x, y, ang) {
+    S.impacts.push({ x: x, y: y, ang: ang || 0, age: 0, dur: 0.2 });
+  }
+
+  /* 발사 순간 총구에서 튀는 잔불 — 손맛이 살짝 느껴지게 */
+  function spawnMuzzleFx(m) {
+    var p = toScreen(m);
+    var base = -Math.PI / 2 + S.aim;    // 화면 좌표에서 위(-90°) 기준으로 조준 방향
+    for (var i = 0; i < 4; i++) {
+      var a = base + rand(-0.5, 0.5), sp = rand(90, 210);
+      S.sparks.push({
+        x: p.x, y: p.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30,
+        life: rand(0.12, 0.26), age: 0, col: C.colorOf(S.current), size: rand(L.r * 0.05, L.r * 0.12)
+      });
+    }
+  }
+
   function spawnFall(b) {
     var p = cellScreen(b.r, b.c);
     S.fallers.push({
@@ -853,8 +902,12 @@
       if (S.banners[i].age >= S.banners[i].dur) S.banners.splice(i, 1);
     }
     if (S.placeFx) {
-      S.placeFx.t -= dt;
-      if (S.placeFx.t <= 0) S.placeFx = null;
+      S.placeFx.age += dt;
+      if (S.placeFx.age >= S.placeFx.dur) S.placeFx = null;
+    }
+    for (i = S.impacts.length - 1; i >= 0; i--) {
+      S.impacts[i].age += dt;
+      if (S.impacts[i].age >= S.impacts[i].dur) S.impacts.splice(i, 1);
     }
     if (S.trail.length) {
       for (i = 0; i < S.trail.length; i++) S.trail[i].age += dt;
@@ -864,6 +917,21 @@
 
   function drawFx() {
     var i;
+    // 꽂히는 순간의 짧은 충격 링 — 날아온 축으로 살짝 눌린 타원
+    for (i = 0; i < S.impacts.length; i++) {
+      var im = S.impacts[i];
+      var ik = clamp(im.age / im.dur, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = (1 - ik) * 0.5;
+      ctx.translate(im.x, im.y);
+      ctx.rotate(im.ang);
+      ctx.scale(1 + (1 - ik) * 0.24, 1 - (1 - ik) * 0.24);
+      ctx.strokeStyle = 'rgba(235,252,255,0.9)';
+      ctx.lineWidth = Math.max(1, L.r * 0.13 * (1 - ik));
+      ctx.beginPath(); ctx.arc(0, 0, L.r * (0.72 + ik * 0.5), 0, TAU); ctx.stroke();
+      ctx.restore();
+    }
+
     // 터지는 방울: 부풀며 사라지는 링
     for (i = 0; i < S.poppers.length; i++) {
       var p = S.poppers[i];
@@ -973,8 +1041,8 @@
 
   /* --------------------------------------------------------------- 진행 */
   function clearFx() {
-    S.poppers = []; S.fallers = []; S.sparks = []; S.popups = []; S.banners = [];
-    S.trail = []; S.shot = null; S.placeFx = null; S.pushT = 0; S.shake = 0;
+    S.poppers = []; S.fallers = []; S.sparks = []; S.popups = []; S.banners = []; S.impacts = [];
+    S.trail = []; S.shot = null; S.placeFx = null; S.pushT = 0; S.shake = 0; S.recoil = 0;
   }
 
   function refill() {
@@ -991,7 +1059,7 @@
     S.colorCount = st.colors;
     S.dropEvery = st.dropEvery;
     S.score = 0; S.shots = 0; S.combo = 0;
-    S.aim = 0; S.dragging = false;
+    S.aim = 0; S.aimTarget = 0; S.dragging = false;
     S.phase = 'playing';
     S.lockFire = false;
     clearFx();
@@ -1011,7 +1079,7 @@
     S.arcadeLevel = 1;
     S.grid = C.arcadeGrid(4, 5, C.mulberry32((Date.now() & 0xffffff) ^ 0x9e3779b9));
     S.score = 0; S.shots = 0; S.combo = 0;
-    S.aim = 0; S.dragging = false;
+    S.aim = 0; S.aimTarget = 0; S.dragging = false;
     S.phase = 'playing';
     S.lockFire = false;
     clearFx();
@@ -1038,13 +1106,19 @@
       total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
       cum.push(total);
     }
+    // 거리와 상관없이 같은 탄속 — 짧은 발은 툭, 긴 반사도 같은 속도로 날아간다.
+    // 아주 먼(여러 번 튕기는) 경로만 1.1초 안에 도착하도록 살짝 앞당긴다.
+    var dur = clamp(total / SHOT_SPEED, SHOT_MIN_TIME, SHOT_MAX_TIME);
+    var last = pts.length - 1;
+    var dir = Math.atan2(pts[last].x - pts[last - 1].x, -(pts[last].y - pts[last - 1].y));
     S.shot = {
-      color: S.current, cell: tr.cell, pts: pts, cum: cum, total: total,
-      // 아주 얕게 튕기는 각도는 경로가 길어지므로, 항상 0.6초 안팎에 도착하게 맞춘다
-      s: 0, speed: Math.max(32, total / 0.55), nextBounce: 1, pos: toScreen(pts[0])
+      color: S.current, cell: tr.cell, pts: pts, cum: cum, total: total, dir: dir,
+      s: 0, speed: total / dur, nextBounce: 1, pos: toScreen(pts[0])
     };
     S.trail = [];
     S.shots += 1;
+    S.recoil = 1;
+    spawnMuzzleFx(m);
     Snd.play('shoot', { volume: 0.5, rate: 1 + Math.random() * 0.06 });
     refill();
     updateHud();
@@ -1080,14 +1154,14 @@
     var res = C.resolveShot(S.grid, sh.cell, sh.color, S.combo + 1);
     var popped = res.popped.length > 0;
     S.combo = popped ? S.combo + 1 : 0;
-    S.placeFx = { r: sh.cell.r, c: sh.cell.c, t: 0.22 };
+    var target = cellScreen(sh.cell.r, sh.cell.c);
+    S.placeFx = { r: sh.cell.r, c: sh.cell.c, age: 0, dur: 0.26, ang: sh.dir || 0 };
+    spawnImpact(target.x, target.y, sh.dir || 0);
 
     if (res.score > 0) {
       S.score += res.score;
       bumpScore();
     }
-
-    var target = cellScreen(sh.cell.r, sh.cell.c);
 
     if (res.popped.length) {
       for (var i = 0; i < res.popped.length; i++) spawnPop(res.popped[i]);
@@ -1259,11 +1333,20 @@
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
+  /* 대포의 회전축에서 손가락 쪽을 바라보는 각 — 원작처럼 대포를 돌려 겨누는 감각.
+     총구 쪽에서 재지 않아 손가락이 총구에 가까워도 각도가 튀지 않는다. */
   function aimAt(p) {
     var u = toUnit(p.x, p.y);
-    var m = muzzleUnit();
-    var ang = Math.atan2(u.x - m.x, -(u.y - m.y));
-    return clamp(ang, -1.32, 1.32);
+    var yC = (L.cannonY - L.top) / L.r;
+    var dx = u.x - COLS;
+    var dy = yC - u.y;
+    if (dy < 1.2) dy = 1.2;     // 총구 가까이에서 손가락이 떨려도 조준이 흔들리지 않게
+    return clamp(Math.atan2(dx, dy), -1.32, 1.32);
+  }
+
+  function setAimTarget(a, immediate) {
+    S.aimTarget = clamp(a, -1.32, 1.32);
+    if (immediate) S.aim = S.aimTarget;
   }
 
   function nearLauncher(p) {
@@ -1285,24 +1368,27 @@
   cv.addEventListener('pointerdown', function (e) {
     Snd.unlock();
     if (S.overlay) return;
-    if (S.phase !== 'playing' || S.shot) return;
+    if (S.phase !== 'playing') return;
     var p = pointer(e);
-    if (nearLauncher(p) || nearNext(p)) { swap(); return; }
+    if (nearLauncher(p) || nearNext(p)) { if (!S.shot) swap(); return; }
     S.dragging = true;
-    S.aim = aimAt(p);
+    setAimTarget(aimAt(p), true);      // 처음 닿은 순간 바로 그 방향으로 — 손가락이 곧 조준
     try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   });
 
   cv.addEventListener('pointermove', function (e) {
     if (!S.dragging) return;
-    if (S.phase !== 'playing' || S.shot) return;
-    S.aim = aimAt(pointer(e));
+    if (S.phase !== 'playing') return;
+    setAimTarget(aimAt(pointer(e)));
   });
 
   function endDrag(e) {
     if (!S.dragging) return;
     S.dragging = false;
-    if (S.phase === 'playing') fire();
+    if (S.phase !== 'playing') return;
+    S.aim = S.aimTarget;               // 손을 뗀 자리에 정확히 맞춘 뒤 쏜다
+    if (S.shot) return;                // 앞 방울이 아직 날아가는 중이면 다음 발은 착탄 뒤에
+    fire();
   }
   cv.addEventListener('pointerup', endDrag);
   cv.addEventListener('pointercancel', function () { S.dragging = false; });
@@ -1310,8 +1396,8 @@
   document.addEventListener('keydown', function (e) {
     if (S.overlay === 'ov-pause' && (e.key === 'p' || e.key === 'Escape')) { resume(); return; }
     if (S.phase !== 'playing' || S.overlay) return;
-    if (e.key === 'ArrowLeft') { S.aim = clamp(S.aim - 0.06, -1.32, 1.32); e.preventDefault(); }
-    else if (e.key === 'ArrowRight') { S.aim = clamp(S.aim + 0.06, -1.32, 1.32); e.preventDefault(); }
+    if (e.key === 'ArrowLeft') { setAimTarget(S.aimTarget - 0.06, true); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { setAimTarget(S.aimTarget + 0.06, true); e.preventDefault(); }
     else if (e.key === ' ' || e.key === 'Enter') { fire(); e.preventDefault(); }
     else if (e.key === 's' || e.key === 'S') swap();
     else if (e.key === 'p' || e.key === 'P') pause();
@@ -1398,6 +1484,13 @@
 
   function update(dt) {
     S.t += dt;
+    // 조준은 손가락을 부드럽게 따라간다 — 끄는 동안의 작은 떨림이 각도로 튀지 않게
+    if (S.dragging) {
+      var d = S.aimTarget - S.aim;
+      if (Math.abs(d) < 0.0015) S.aim = S.aimTarget;
+      else S.aim += d * (1 - Math.exp(-AIM_FOLLOW * dt));
+    }
+    if (S.recoil > 0) S.recoil = Math.max(0, S.recoil - dt * 7);
     if (S.shot) updateShot(dt);
     updateFx(dt);
     if (S.pushT > 0) S.pushT = Math.max(0, S.pushT - dt);
@@ -1440,5 +1533,9 @@
   else boot();
 
   // 테스트·디버그용
-  globalThis.__PB__ = { S: S, L: L, C: C, fire: fire, startStage: startStage, startArcade: startArcade, layout: layout };
+  globalThis.__PB__ = {
+    S: S, L: L, C: C, fire: fire, startStage: startStage, startArcade: startArcade, layout: layout,
+    muzzle: function (a) { return muzzleUnit(a); }, aimAt: aimAt, setAimTarget: setAimTarget,
+    SHOT_SPEED: SHOT_SPEED, MUZZLE_LEN: MUZZLE_LEN
+  };
 })();

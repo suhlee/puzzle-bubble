@@ -87,8 +87,12 @@ def main() -> None:
             if page.evaluate("() => __PB__.S.phase") != "playing":
                 break
             a = random.uniform(-1.1, 1.1)
-            page.evaluate("(a) => { __PB__.S.aim = a; __PB__.fire(); }", a)
-            page.wait_for_timeout(260)
+            page.evaluate("(a) => { __PB__.S.aim = a; __PB__.S.aimTarget = a; __PB__.fire(); }", a)
+            # 방울이 보드에 꽂힌 직후(터지는 연출이 살아 있을 때)를 본다
+            try:
+                page.wait_for_function("() => !__PB__.S.shot", timeout=2500)
+            except Exception:
+                pass
             total_popped += page.evaluate("() => __PB__.S.poppers.length")
         st = page.evaluate("""() => {
           const S = __PB__.S;
@@ -117,17 +121,18 @@ def main() -> None:
           S.current = 1; S.next = 3;
           S.score = 0; S.shots = 0; S.combo = 0;
           S.phase = 'playing'; S.lockFire = false; S.shot = null;
-          // 1이 3개 이상 터지는 각도를 찾는다
-          const m = { x: C.COLS, y: (__PB__.L.cannonY - __PB__.L.top) / __PB__.L.r - 3.9 };
+          // 1이 3개 이상 터지는 각도를 찾는다 (총구 위치는 각도에 따라 움직인다)
           let best = null;
           for (let i = 0; i <= 160; i++) {
             const a = -1.3 + (2.6 * i) / 160;
+            const m = __PB__.muzzle(a);
             const tr = C.traceShot(S.grid, m.x, m.y, a, 4);
             if (!tr.cell) continue;
             const n = C.previewMatch(S.grid, tr.cell, 1).length;
             if (n >= 4 && (!best || n > best.n)) best = { n: n, a: a };
           }
           S.aim = best ? best.a : 0;
+          S.aimTarget = S.aim;
           S.__dropAim = best ? best.a : null;
         }""")
         aim = page.evaluate("() => __PB__.S.__dropAim")
@@ -224,6 +229,71 @@ def main() -> None:
         size = page.evaluate("() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, sh: document.documentElement.scrollHeight, ch: document.documentElement.clientHeight})")
         ok(size["sw"] <= size["cw"] + 1, f"가로 스크롤 없음 ({size['sw']} ≤ {size['cw']})")
         ok(size["sh"] <= size["ch"] + 1, f"세로 스크롤 없음 ({size['sh']} ≤ {size['ch']})")
+
+        print("[12] 탄속이 거리와 상관없이 일정 · 방울은 총구에서 출발")
+        page.evaluate("() => __PB__.startStage(0)")
+        page.wait_for_timeout(150)
+        shots = page.evaluate("""() => {
+          const out = [];
+          for (const a of [0, 0.45, 1.1, -0.9]) {
+            const S = __PB__.S;
+            S.shot = null; S.lockFire = false;
+            S.aim = a; S.aimTarget = a;
+            __PB__.fire();
+            const sh = S.shot;
+            if (!sh) { out.push({ a: a, ok: false }); S.shot = null; continue; }
+            const m = __PB__.muzzle(a);
+            out.push({
+              a: a, ok: true,
+              speed: sh.speed, total: sh.total, dur: sh.total / sh.speed,
+              gap: Math.hypot(sh.pts[0].x - m.x, sh.pts[0].y - m.y),
+            });
+          }
+          __PB__.S.shot = null;
+          return out;
+        }""")
+        settled = [s for s in shots if s.get("ok")]
+        ok(len(settled) == len(shots), f"모든 각도에서 발사된다 ({len(settled)}/{len(shots)})")
+        uncapped = [s for s in settled if s["total"] < 60]
+        ok(all(abs(s["speed"] - 60) < 1.0 for s in uncapped),
+           "탄속이 경로 길이와 상관없이 일정하다 (" + ", ".join(f"{s['a']:+.2f}:{s['speed']:.1f}" for s in settled) + ")")
+        ok(all(s["gap"] < 0.01 for s in settled), "방울이 그려진 총구에서 출발한다")
+        ok(all(0.09 <= s["dur"] <= 1.11 for s in settled),
+           "도착 시간이 0.09~1.1초 안 (" + ", ".join(f"{s['dur']:.2f}s" for s in settled) + ")")
+        ok(max(abs(s["dur"] - s["total"] / 60) for s in uncapped) < 0.001,
+           "도착 시간이 거리에 비례한다 (0.55초 고정이 아님)")
+
+        # 실제로 날아가 보드에 꽂히기까지 걸리는 시간이 계산과 같은지
+        flight = page.evaluate("""() => new Promise(res => {
+          const S = __PB__.S;
+          S.shot = null; S.lockFire = false; S.aim = 0; S.aimTarget = 0;
+          __PB__.fire();
+          const expect = S.shot ? S.shot.total / S.shot.speed : 0;
+          const t0 = performance.now();
+          const tick = () => {
+            if (S.shot) {
+              if (performance.now() - t0 > 3000) return res({ expect: expect, actual: -1 });
+              requestAnimationFrame(tick);
+            } else res({ expect: expect, actual: (performance.now() - t0) / 1000 });
+          };
+          requestAnimationFrame(tick);
+        })""")
+        ok(flight["actual"] > 0 and abs(flight["actual"] - flight["expect"]) < 0.12,
+           f"실제 비행 시간 ≈ 계산값 (계산 {flight['expect']:.2f}s / 실측 {flight['actual']:.2f}s)")
+        ok(flight["actual"] < 0.55, f"곧바로 쏘면 0.55초보다 빠르다 ({flight['actual']:.2f}s)")
+
+        print("[13] 조준이 손가락을 따라온다")
+        page.evaluate("() => __PB__.startStage(0)")
+        page.wait_for_timeout(150)
+        c = page.evaluate("() => ({x: __PB__.L.cannonX, y: __PB__.L.cannonY})")
+        page.mouse.move(*canvas_point(page, c["x"] - 40, c["y"] - 260))
+        page.mouse.down()
+        page.mouse.move(*canvas_point(page, c["x"] + 120, c["y"] - 240), steps=8)
+        page.wait_for_timeout(120)
+        aim = page.evaluate("() => ({aim: __PB__.S.aim, target: __PB__.S.aimTarget, dragging: __PB__.S.dragging})")
+        ok(aim["dragging"] is True and aim["target"] > 0.2, f"끄는 동안 조준각이 오른쪽으로 (target {aim['target']:.2f})")
+        ok(abs(aim["aim"] - aim["target"]) < 0.05, f"조준선이 손가락을 거의 그대로 따라간다 ({abs(aim['aim'] - aim['target']):.3f} 차이)")
+        page.mouse.up()
 
         b.close()
 
