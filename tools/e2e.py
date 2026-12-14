@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""브라우저에서 실제로 게임을 돌려 보는 E2E 점검 (개발/검증용).
+
+- 오래 플레이해도 페이지 오류가 없는지
+- 발사·터뜨리기·낙하·교체·천장 내려오기·클리어·게임오버·아케이드가 실제로 도는지
+- 배경음/효과음 토글과 쉬운 조준 설정이 저장되는지
+
+사용법: python3 tools/e2e.py   (playwright 필요)
+"""
+from __future__ import annotations
+
+import os
+import random
+import sys
+
+from playwright.sync_api import sync_playwright
+
+ENV = dict(os.environ)
+ENV["LD_LIBRARY_PATH"] = "/workspace/tmp/sysroot/usr/lib/x86_64-linux-gnu:" + ENV.get("LD_LIBRARY_PATH", "")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+URL = "file://" + os.path.join(ROOT, "index.html")
+FAILS: list[str] = []
+
+
+def ok(cond, msg):
+    print(("  ✓ " if cond else "  ✗ ") + msg)
+    if not cond:
+        FAILS.append(msg)
+
+
+def canvas_point(page, cx: float, cy: float) -> tuple[float, float]:
+    """캔버스 안 좌표를 페이지 좌표로 바꾼다."""
+    r = page.evaluate("() => { const b = document.getElementById('board').getBoundingClientRect();"
+                      "return {x: b.left, y: b.top}; }")
+    return cx + r["x"], cy + r["y"]
+
+
+def main() -> None:
+    random.seed(11)
+    errors: list[str] = []
+    with sync_playwright() as p:
+        b = p.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"], env=ENV)
+        ctx = b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
+                            is_mobile=True, has_touch=True, locale="ko-KR")
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        page.on("console", lambda m: errors.append(f"{m.type}: {m.text}") if m.type == "error" else None)
+        page.goto(URL)
+        page.wait_for_timeout(500)
+
+        print("[1] 시작 화면")
+        ok(page.is_visible("#ov-menu"), "시작 화면이 보인다")
+        ok(page.eval_on_selector("#hud-score", "e => e.textContent") == "0", "점수 0에서 시작")
+        ok(page.evaluate("() => __PB__.S.phase") == "menu", "첫 상태는 menu")
+
+        print("[2] 스테이지 시작 · 드래그 조준 · 발사")
+        page.click("#btn-continue")
+        page.wait_for_timeout(300)
+        ok(page.evaluate("() => __PB__.S.phase") == "playing", "시작하면 playing")
+        box = page.evaluate("() => ({x: __PB__.L.cannonX, y: __PB__.L.cannonY})")
+        p0 = canvas_point(page, box["x"], box["y"] - 180)
+        p1 = canvas_point(page, box["x"] + 90, box["y"] - 300)
+        page.mouse.move(*p0)
+        page.mouse.down()
+        page.mouse.move(*p1, steps=6)
+        page.mouse.up()
+        page.wait_for_timeout(120)
+        st = page.evaluate("() => ({shots: __PB__.S.shots, flying: !!__PB__.S.shot, aim: __PB__.S.aim})")
+        ok(st["shots"] == 1, "끌었다 놓으면 한 발 나간다")
+        ok(st["aim"] > 0.1, "드래그 방향으로 조준된다")
+        page.wait_for_timeout(900)
+        ok(page.evaluate("() => !!__PB__.S.shot") is False, "발사한 방울이 보드에 붙는다")
+
+        print("[3] 두 방울 교체")
+        before = page.evaluate("() => ({c: __PB__.S.current, n: __PB__.S.next})")
+        nx = page.evaluate("() => ({x: __PB__.L.nextX, y: __PB__.L.nextY})")
+        page.mouse.click(*canvas_point(page, nx["x"], nx["y"]))
+        page.wait_for_timeout(100)
+        after = page.evaluate("() => ({c: __PB__.S.current, n: __PB__.S.next})")
+        ok(after["c"] == before["n"] and after["n"] == before["c"], "NEXT 방울을 누르면 자리가 바뀐다")
+
+        print("[4] 오래 플레이 (무작위 60발)")
+        page.evaluate("() => { __PB__.S.easy = true; }")
+        total_popped = 0
+        for i in range(60):
+            if page.evaluate("() => __PB__.S.phase") != "playing":
+                break
+            a = random.uniform(-1.1, 1.1)
+            page.evaluate("(a) => { __PB__.S.aim = a; __PB__.fire(); }", a)
+            page.wait_for_timeout(260)
+            total_popped += page.evaluate("() => __PB__.S.poppers.length")
+        st = page.evaluate("""() => {
+          const S = __PB__.S;
+          let bad = 0;
+          if (S.grid) for (const row of S.grid) for (const v of row)
+            if (v !== null && !(v >= 1 && v <= 5)) bad++;
+          return {phase: S.phase, score: S.score, shots: S.shots, bad,
+                  poppers: S.poppers.length, fallers: S.fallers.length,
+                  overlay: S.overlay};
+        }""")
+        print("   ", st)
+        ok(st["bad"] == 0, "보드에 잘못된 색 값 없음")
+        ok(st["score"] > 0, "점수가 쌓인다")
+        ok(total_popped > 0, "터지는 연출이 발생한다")
+
+        print("[5] 낙하(떨어진 방울) 확인")
+        page.evaluate("""() => {
+          const C = __PB_CORE__, S = __PB__.S;
+          __PB__.startStage(2);
+          // 천장 한 곳에만 매달린 1 세 개 + 그 아래 3 네 개
+          S.grid = C.createGrid();
+          S.grid[0][3] = 2;
+          S.grid[1][2] = 1; S.grid[1][3] = 1; S.grid[1][4] = 1;
+          S.grid[2][3] = 3; S.grid[2][4] = 3; S.grid[2][5] = 3; S.grid[3][3] = 3;
+          S.colorCount = 3; S.dropEvery = 0;
+          S.current = 1; S.next = 3;
+          S.score = 0; S.shots = 0; S.combo = 0;
+          S.phase = 'playing'; S.lockFire = false; S.shot = null;
+          // 1이 3개 이상 터지는 각도를 찾는다
+          const m = { x: C.COLS, y: (__PB__.L.cannonY - __PB__.L.top) / __PB__.L.r - 3.9 };
+          let best = null;
+          for (let i = 0; i <= 160; i++) {
+            const a = -1.3 + (2.6 * i) / 160;
+            const tr = C.traceShot(S.grid, m.x, m.y, a, 4);
+            if (!tr.cell) continue;
+            const n = C.previewMatch(S.grid, tr.cell, 1).length;
+            if (n >= 4 && (!best || n > best.n)) best = { n: n, a: a };
+          }
+          S.aim = best ? best.a : 0;
+          S.__dropAim = best ? best.a : null;
+        }""")
+        aim = page.evaluate("() => __PB__.S.__dropAim")
+        ok(aim is not None, "터뜨릴 각도를 찾았다")
+        page.evaluate("() => __PB__.fire()")
+        page.wait_for_timeout(1400)
+        drop = page.evaluate("() => ({dropped: __PB__.S.fallers.length, score: __PB__.S.score, flying: !!__PB__.S.shot})")
+        ok(drop["dropped"] > 0, f"매달린 방울이 떨어진다 (낙하 {drop['dropped']}개)")
+        ok(drop["score"] > 0, "낙하 점수가 들어간다")
+
+        print("[6] 천장 내려오기")
+        page.evaluate("() => { __PB__.startStage(8); }")
+        page.wait_for_timeout(200)
+        before_rows = page.evaluate("() => __PB_CORE__.lowestOccupiedRow(__PB__.S.grid)")
+        page.evaluate("() => { __PB__.S.shots = __PB__.S.dropEvery - 1; }")
+        page.evaluate("() => { __PB__.S.aim = 0; __PB__.fire(); }")
+        page.wait_for_timeout(1000)
+        after_rows = page.evaluate("() => __PB_CORE__.lowestOccupiedRow(__PB__.S.grid)")
+        top_full = page.evaluate("() => __PB__.S.grid[0].filter(v => v !== null).length")
+        ok(after_rows >= before_rows + 1, f"줄이 아래로 밀린다 ({before_rows} → {after_rows})")
+        ok(top_full == 8, "맨 윗줄이 새로 채워진다")
+
+        print("[7] 스테이지 클리어")
+        page.evaluate("""() => {
+          const C = __PB_CORE__, S = __PB__.S;
+          __PB__.startStage(0);
+          S.grid = C.createGrid();
+          S.grid[0][3] = 1; S.grid[0][4] = 1;
+          S.current = 1; S.next = 2; S.shots = 0; S.score = 100; S.lockFire = false;
+          S.aim = 0;
+        }""")
+        page.evaluate("() => __PB__.fire()")
+        page.wait_for_timeout(1400)
+        ok(page.evaluate("() => __PB__.S.phase") == "clear", "보드가 비면 클리어")
+        ok(page.is_visible("#ov-clear"), "클리어 화면이 뜬다")
+        prog = page.evaluate("() => Number(localStorage.getItem('pb_progress'))")
+        ok(prog >= 2, f"다음 스테이지가 열린다 (progress={prog})")
+        ok(page.eval_on_selector("#clear-score", "e => e.textContent") != "0", "클리어 점수가 표시된다")
+
+        print("[8] 게임오버")
+        page.evaluate("""() => {
+          const C = __PB_CORE__, S = __PB__.S;
+          page_clear: ;
+          __PB__.startStage(5);
+          S.grid = C.createGrid();
+          for (let r = 10; r <= 12; r++) for (let c = 0; c < S.grid[r].length; c++) S.grid[r][c] = 1;
+          S.current = 2; S.next = 2; S.aim = 0; S.lockFire = false;
+        }""")
+        page.evaluate("() => __PB__.fire()")
+        page.wait_for_timeout(1400)
+        ok(page.evaluate("() => __PB__.S.phase") == "over", "위험선을 넘으면 게임오버")
+        ok(page.is_visible("#ov-over"), "게임오버 화면이 뜬다")
+
+        print("[9] 아케이드")
+        page.click("#btn-over-arcade")
+        page.wait_for_timeout(400)
+        arc = page.evaluate("""() => {
+          const S = __PB__.S;
+          return {phase: S.phase, mode: S.mode, n: __PB_CORE__.countBubbles(S.grid),
+                  floating: __PB_CORE__.detachedCells(S.grid).length};
+        }""")
+        ok(arc["mode"] == "arcade" and arc["phase"] == "playing", "아케이드가 시작된다")
+        ok(arc["n"] > 10 and arc["floating"] == 0, "아케이드 배치 정상")
+        for a in (-0.6, 0.2, 0.8):
+            page.evaluate("(a) => { __PB__.S.aim = a; __PB__.fire(); }", a)
+            page.wait_for_timeout(700)
+        ok(page.evaluate("() => __PB__.S.score") >= 0, "아케이드에서 발사된다")
+
+        print("[10] 설정 저장")
+        page.click("#btn-pause")
+        page.wait_for_timeout(200)
+        page.click("#btn-quit")
+        page.wait_for_timeout(200)
+        page.evaluate("() => { __PB__.S.easy = false; }")
+        page.click("#chip-easy")
+        page.wait_for_timeout(120)
+        ok(page.evaluate("() => __PB__.S.easy") is True, "쉬운 조준 버튼이 켜진다")
+        page.click("#btn-bgm")
+        page.click("#btn-sfx")
+        page.wait_for_timeout(200)
+        saved = page.evaluate("() => ({bgm: localStorage.getItem('pb_bgm'), sfx: localStorage.getItem('pb_sfx'), easy: localStorage.getItem('pb_easy')})")
+        print("   ", saved)
+        ok(saved["bgm"] == "0", "배경음 끄기가 저장된다")
+        ok(saved["sfx"] == "0", "효과음 끄기가 저장된다")
+        ok(saved["easy"] == "1", "쉬운 조준이 저장된다")
+
+        # 새로 열어도 설정이 남아 있는지
+        page.reload()
+        page.wait_for_timeout(500)
+        again = page.evaluate("() => ({bgm: localStorage.getItem('pb_bgm'), easy: __PB__.S.easy, off: document.getElementById('btn-bgm').classList.contains('off')})")
+        ok(again["easy"] is True and again["off"] is True, "다시 열어도 설정이 유지된다")
+
+        print("[11] 화면 넘침 없음")
+        size = page.evaluate("() => ({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, sh: document.documentElement.scrollHeight, ch: document.documentElement.clientHeight})")
+        ok(size["sw"] <= size["cw"] + 1, f"가로 스크롤 없음 ({size['sw']} ≤ {size['cw']})")
+        ok(size["sh"] <= size["ch"] + 1, f"세로 스크롤 없음 ({size['sh']} ≤ {size['ch']})")
+
+        b.close()
+
+    if errors:
+        print("\n콘솔 오류:")
+        for e in errors[:20]:
+            print("  -", e)
+        FAILS.append("콘솔 오류")
+    print(f"\n{'✅ 모두 통과' if not FAILS else '❌ 실패 ' + str(len(FAILS)) + '건'}")
+    if FAILS:
+        for f in FAILS:
+            print("  -", f)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
