@@ -284,5 +284,23 @@
     eq('방해 13개는 두 줄', C.garbageRows(13), 2);
   })();
 
+  /* ---------------------------------------------------------- 오리지널 규칙 */
+  (function () {
+    ok('한 발 고민 시간 10초', C.SHOT_TIME === 10);
+    ok('초반 스테이지는 천장이 느리게', C.stageDropSec(0) > C.stageDropSec(17));
+    ok('아케이드가 가장 짧다', C.stageDropSec(-1) <= C.stageDropSec(17));
+    eq('시간이 넉넉하면 경고 없음', C.dropWarning(9, null), 0);
+    close('3초 남으면 경고', C.dropWarning(3, null), 0.25);
+    eq('0초면 최대 경고', C.dropWarning(0, null), 1);
+    close('마지막 2발이면 경고', C.dropWarning(99, 2), 1 - 2 / 3);
+    eq('시간·발수 중 센 쪽', C.dropWarning(2, 99), 0.5);
+    eq('3개 낙하는 이름표 없음', C.comboLabel(3, 3, 1), '');
+    eq('4개 낙하 GREAT', C.comboLabel(3, 4, 1), 'GREAT!');
+    eq('7개 낙하 EXCELLENT', C.comboLabel(3, 7, 1), 'EXCELLENT!');
+    eq('3연쇄 NICE', C.comboLabel(3, 0, 3), 'NICE!');
+    eq('4연쇄 SUPER', C.comboLabel(3, 0, 4), 'SUPER!');
+    eq('6개 팡 GREAT', C.comboLabel(6, 0, 1), 'GREAT!');
+  })();
+
   globalThis.__TEST_RESULT__ = { passed: passed, failed: failed, cases: cases, total: passed + failed.length };
 })();

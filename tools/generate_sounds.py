@@ -7,6 +7,8 @@
 - sounds/bounce.mp3  : 벽에 튕길 때 '틱'
 - sounds/pop.mp3     : 방울 터질 때 '팡'
 - sounds/drop.mp3    : 매달린 방울이 떨어질 때 '휘잉'
+- sounds/ceiling.mp3 : 천장이 한 칸 내려오는 '쿵'
+- sounds/count.mp3   : 제한 시간 카운트다운 '뚝'
 - sounds/clear.mp3   : 스테이지 클리어 팡파레
 - sounds/gameover.mp3: 게임오버
 
@@ -349,6 +351,33 @@ def sfx_gameover() -> np.ndarray:
     return norm(out, 0.8)
 
 
+def sfx_ceiling() -> np.ndarray:
+    """천장이 한 칸 내려오는 '쿵!' — 낮은 진동 + 철판 울림 + 먼지."""
+    d = 0.62
+    t = t_axis(d)
+    # 낮은 몸통: 70Hz → 42Hz 로 떨어지는 사인
+    f = 70 * np.exp(-2.4 * t) + 42
+    ph = 2 * np.pi * np.cumsum(f) / SR
+    body = np.sin(ph) * np.exp(-t * 5.2) * 0.95
+    # 철판 금속음(벨 성분) — 위에서 막히는 느낌
+    metal = (np.sin(ph * 2.76) * 0.3 + np.sin(ph * 5.4) * 0.16) * np.exp(-t * 7.5)
+    # 충격 노이즈(먼지 퍼지기)
+    dust = rng.normal(0, 1, len(t)) * np.exp(-t * 16) * 0.22
+    # 뒤따르는 낮은 울림
+    tail = np.sin(2 * np.pi * 58 * t) * np.exp(-t * 3.4) * 0.28
+    return norm(body + metal + dust + tail, 0.92)
+
+
+def sfx_count() -> np.ndarray:
+    """제한 시간 카운트다운 경고 '똑' — 짧고 또렷한 비프."""
+    d = 0.13
+    t = t_axis(d)
+    ph = 2 * np.pi * 1180 * t
+    body = np.where(np.mod(ph / (2 * np.pi), 1.0) < 0.35, 1.0, -1.0) * np.exp(-t * 26) * 0.5
+    click = rng.normal(0, 1, len(t)) * np.exp(-t * 260) * 0.25
+    return norm(body + click, 0.7)
+
+
 def main() -> None:
     print("🫧 퍼즐 버블 사운드 생성")
     write_mp3("bgm", build_bgm(), bitrate="112k")
@@ -358,6 +387,8 @@ def main() -> None:
     write_mp3("drop", sfx_drop(), bitrate="96k")
     write_mp3("clear", sfx_clear(), bitrate="112k")
     write_mp3("gameover", sfx_gameover(), bitrate="112k")
+    write_mp3("ceiling", sfx_ceiling(), bitrate="96k")
+    write_mp3("count", sfx_count(), bitrate="96k")
 
 
 if __name__ == "__main__":

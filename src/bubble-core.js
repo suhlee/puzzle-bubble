@@ -14,6 +14,12 @@
   var ROW_H = Math.sqrt(3);  // 줄 간격(반지름 1 기준)
   var DANGER_ROW = 12;       // 이 줄까지 방울이 내려오면 게임오버
 
+  /* 오리지널 감각의 시간 압박 */
+  var SHOT_TIME = 10;        // 한 발 겨눌 수 있는 시간(초) — 넘으면 지금 방향으로 자동 발사
+  var DROP_WARN_SECONDS = 4; // 천장이 내려오기 이만큼 전부터 덜덜 흔들린다
+  var DROP_WARN_SHOTS = 2;   // 남은 발수가 이만큼이면 마찬가지
+  var DANGER_WARN_ROWS = 2;  // 마감선 위 이만큼까지 오면 경고
+
   /* 방울 색 — 3D 광택은 밝은 하이라이트(light) / 기본(mid) / 그늘(dark) / 바닥(deep) 4단계로 만든다.
      glyph 는 색을 구분하기 어려운 사람도 같은 색을 알아볼 수 있게 넣는 무늬다. */
   var PALETTE = [
@@ -47,6 +53,34 @@
     { name: '미로',         colors: 3, dropEvery: 0, half: ['1213', '1111', '.1.2', '1112', '.1.2', '1111'] },
     { name: '보석',         colors: 4, dropEvery: 12, half: ['1213', '1.2.', '1234', '1.2.', '1122', '..33'] }
   ];
+
+  /* 한 스테이지/모드에서 천장이 시간으로 내려오는 간격(초). 후반일수록 짧아진다. */
+  function stageDropSec(index) {
+    if (index == null || index < 0) return 15;     // 아케이드
+    if (index < 5) return 20;
+    if (index < 12) return 18;
+    return 16;
+  }
+
+  /* 남은 시간·남은 발수로 본 '천장이 곷 내려온다' 경고 강도 0~1 */
+  function dropWarning(secLeft, shotsLeft) {
+    var byTime = (secLeft != null && secLeft <= DROP_WARN_SECONDS)
+      ? 1 - Math.max(0, secLeft) / DROP_WARN_SECONDS : 0;
+    var byShots = (shotsLeft != null && shotsLeft <= DROP_WARN_SHOTS)
+      ? 1 - Math.max(0, shotsLeft) / (DROP_WARN_SHOTS + 1) : 0;
+    return Math.max(0, Math.min(1, Math.max(byTime, byShots)));
+  }
+
+  /* 연쇄·낙하의 이름표 — 오리지널의 "GREAT!" 감각 */
+  function comboLabel(popped, dropped, combo) {
+    if (dropped >= 7) return 'EXCELLENT!';
+    if (dropped >= 4) return 'GREAT!';
+    if (combo >= 4) return 'SUPER!';
+    if (combo >= 3) return 'NICE!';
+    if (popped >= 6) return 'GREAT!';
+    if (popped >= 4) return 'NICE!';
+    return '';
+  }
 
   /* ------------------------------------------------------------------ 격자 */
 
@@ -442,6 +476,9 @@
     resolveShot: resolveShot, previewMatch: previewMatch, pushCeiling: pushCeiling,
     mulberry32: mulberry32, randomColor: randomColor, pickShotColor: pickShotColor, arcadeGrid: arcadeGrid,
     GARBAGE_MAX: GARBAGE_MAX, GARBAGE_ROW: GARBAGE_ROW,
+    SHOT_TIME: SHOT_TIME, DROP_WARN_SECONDS: DROP_WARN_SECONDS,
+    DROP_WARN_SHOTS: DROP_WARN_SHOTS, DANGER_WARN_ROWS: DANGER_WARN_ROWS,
+    stageDropSec: stageDropSec, dropWarning: dropWarning, comboLabel: comboLabel,
     attackFor: attackFor, encodeBoard: encodeBoard, decodeBoard: decodeBoard,
     dangerLevel: dangerLevel, pushGarbage: pushGarbage, garbageRows: garbageRows,
     colorOf: function (id) { return PALETTE[id - 1] || PALETTE[0]; }

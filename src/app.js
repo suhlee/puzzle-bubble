@@ -32,7 +32,7 @@
 
   /* --------------------------------------------------------------- 저장 */
   var K = {
-    bgm: 'pb_bgm', sfx: 'pb_sfx', easy: 'pb_easy', name: 'pb_vs_name',
+    bgm: 'pb_bgm', sfx: 'pb_sfx', easy: 'pb_easy', name: 'pb_vs_name', timer: 'pb_timer',
     best: 'pb_best', arcadeBest: 'pb_arcade_best', progress: 'pb_progress',
     stageBest: function (i) { return 'pb_stage_best_' + i; },
     stageStars: function (i) { return 'pb_stage_stars_' + i; }
@@ -69,6 +69,13 @@
       syncSoundButtons();
     },
     setSfx: function (on) { this.sfxOn = !!on; store.set(K.sfx, on ? '1' : '0'); syncSoundButtons(); },
+    /* 위험할 때 BGM 을 살짝 빠르게 — 오리지널의 조여 오는 느낌 */
+    tempo: function (rate) {
+      if (!this.bgmEl) return;
+      try {
+        if (Math.abs((this.bgmEl.playbackRate || 1) - rate) > 0.01) this.bgmEl.playbackRate = rate;
+      } catch (e) { /* 재생 속도를 못 바꿔도 게임은 계속 */ }
+    },
     play: function (name, opt) {
       if (!this.sfxOn) return;
       opt = opt || {};
@@ -128,7 +135,16 @@
     overlay: 'ov-menu',
     lockFire: false,
     arcadeLevel: 1,
-    bg: []
+    bg: [],
+    /* 오리지널 시간 압박 */
+    timeLimit: store.bool(K.timer, true),   // 10초 안에 쏘기
+    shotClock: C.SHOT_TIME,                 // 남은 겨눔 시간(초)
+    sinceDrop: 0,                           // 마지막 천장 내려오기 이후 시간(초)
+    dropSec: 20,                            // 이번 판의 시간 간격
+    dropWarn: 0,                            // 0~1 천장 경고 강도
+    ceilingKick: 0,                         // 내려올 때 철판이 울리는 정도
+    warnBeep: 0,
+    dangerFlash: 0
   };
 
   /* --------------------------------------------------------------- 화면 */
@@ -423,12 +439,26 @@
   }
 
   /* --------------------------------------------------------------- 천장 */
+  var ceilSh = { x: 0, y: 0 };
+
+  /* 천장이 내려오기 직전·내려오는 순간의 흔들림 */
+  function updateCeilShake() {
+    var warn = S.dropWarn || 0;
+    var kick = S.ceilingKick || 0;
+    if (warn <= 0.001 && kick <= 0.001) { ceilSh.x = 0; ceilSh.y = 0; return; }
+    var jitter = L.r * 0.16 * warn;
+    ceilSh.x = jitter ? (Math.random() * 2 - 1) * jitter * 0.6 : 0;
+    ceilSh.y = (jitter ? (Math.random() * 2 - 1) * jitter : 0) - kick * L.r * 0.5;
+  }
+
   function drawCeiling() {
     var beamH = Math.max(9, L.r * 0.52);
     var y0 = L.top - beamH * 0.85;
     var x0 = L.left - L.r * 0.34, w = COLS * 2 * L.r + L.r * 0.68;
+    var warn = S.dropWarn || 0;
 
     ctx.save();
+    ctx.translate(ceilSh.x, ceilSh.y);
     var g = ctx.createLinearGradient(0, y0, 0, y0 + beamH);
     g.addColorStop(0, '#a8c4d4');
     g.addColorStop(0.35, '#5d7f93');
@@ -448,17 +478,27 @@
     }
 
     // 램프 (천장이 내려올 때 붉게 깜빡)
-    var pulse = S.pushT > 0 ? (0.5 + 0.5 * Math.sin(S.t * 30)) : 0.35 + 0.15 * Math.sin(S.t * 1.6);
+    var alarm = S.pushT > 0 || (warn > 0.45 && Math.sin(S.t * 16) > 0);
+    var pulse = alarm ? (0.5 + 0.5 * Math.sin(S.t * 30)) : 0.35 + 0.15 * Math.sin(S.t * 1.6);
     for (var j = 1; j < 8; j += 2) {
       var lx = x0 + step * j + 7;
       var lg = ctx.createRadialGradient(lx, y0 + beamH, 0, lx, y0 + beamH, L.r * 1.3);
-      var lc = S.pushT > 0 ? '255,110,120' : '110,240,220';
+      var lc = alarm ? '255,110,120' : '110,240,220';
       lg.addColorStop(0, 'rgba(' + lc + ',' + (0.55 * pulse + 0.25) + ')');
       lg.addColorStop(1, 'rgba(' + lc + ',0)');
       ctx.fillStyle = lg;
       ctx.beginPath(); ctx.arc(lx, y0 + beamH, L.r * 1.3, 0, TAU); ctx.fill();
       ctx.fillStyle = 'rgba(' + lc + ',' + (0.6 + 0.3 * pulse) + ')';
       ctx.beginPath(); ctx.arc(lx, y0 + beamH * 0.98, Math.max(1.2, L.r * 0.08), 0, TAU); ctx.fill();
+    }
+
+    // 경고: 천장이 붉게 달아오른다
+    if (warn > 0.02) {
+      ctx.globalAlpha = (0.18 + 0.22 * warn) * (0.6 + 0.4 * Math.sin(S.t * 14));
+      ctx.fillStyle = '#ff5b6e';
+      roundRect(ctx, x0, y0, w, beamH, beamH * 0.42);
+      ctx.fill();
+      ctx.globalAlpha = 1;
     }
 
     // 천장 그늘
@@ -489,7 +529,7 @@
     ctx.beginPath();
     ctx.rect(0, L.top + L.r * 0.05, L.w, L.h);
     ctx.clip();
-    ctx.translate(0, shift);
+    ctx.translate(ceilSh.x, ceilSh.y + shift);
 
     for (var r = 0; r < C.ROWS; r++) {
       for (var c = 0; c < S.grid[r].length; c++) {
@@ -1043,19 +1083,69 @@
   function render() {
     if (!L.w) return;
     ctx.clearRect(0, 0, L.w, L.h);
+    updateCeilShake();
     ctx.save();
     if (S.shake > 0) {
       var m = S.shake * S.shake * 12;
       ctx.translate(rand(-m, m), rand(-m, m));
     }
     drawBackdrop();
+    drawDangerVignette();
     drawCeiling();
     drawGrid();
     drawDangerLine();
     drawAim();
     drawLauncher();
+    drawShotTimer();
     drawShot();
     drawFx();
+    ctx.restore();
+  }
+
+  /* 마감선이 코앞이면 화면 테두리가 붉게 조여 온다 */
+  function drawDangerVignette() {
+    if (!S.grid || S.phase !== 'playing') return;
+    var low = C.lowestOccupiedRow(S.grid);
+    if (low < DANGER_ROW - C.DANGER_WARN_ROWS) return;
+    var a = 0.16 + 0.13 * Math.sin(S.t * 6.5);
+    var g = ctx.createRadialGradient(L.w / 2, L.h / 2, Math.min(L.w, L.h) * 0.30,
+                                     L.w / 2, L.h / 2, Math.max(L.w, L.h) * 0.74);
+    g.addColorStop(0, 'rgba(255,60,90,0)');
+    g.addColorStop(1, 'rgba(255,50,80,' + a.toFixed(3) + ')');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, L.w, L.h);
+  }
+
+  /* 제한 시간 링 — 원작처럼 한 발 고민할 수 있는 시간이 줄어든다 */
+  function drawShotTimer() {
+    if (!S.grid || S.phase !== 'playing' || !S.timeLimit) return;
+    var x = L.nextX, y = L.nextY + L.nextR * 3.15;
+    var rad = Math.max(12, L.r * 0.86);
+    var frac = clamp(S.shotClock / C.SHOT_TIME, 0, 1);
+    var low = S.shotClock <= 5;
+    var pulse = low ? 1 + 0.06 * Math.sin(S.t * 12) : 1;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(pulse, pulse);
+    ctx.beginPath();
+    ctx.arc(0, 0, rad, 0, TAU);
+    ctx.fillStyle = 'rgba(4,18,30,0.78)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(120,220,255,0.22)';
+    ctx.lineWidth = Math.max(1, L.r * 0.06);
+    ctx.stroke();
+    // 남은 시간 호
+    ctx.beginPath();
+    ctx.arc(0, 0, rad * 0.82, -Math.PI / 2, -Math.PI / 2 + TAU * frac);
+    ctx.strokeStyle = low ? rgba(C.colorOf(1).mid, 0.95) : 'rgba(120,235,255,0.9)';
+    ctx.lineWidth = Math.max(2, L.r * 0.16);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.fillStyle = low ? '#ffd0d8' : '#eaf6ff';
+    ctx.font = '400 ' + Math.max(11, rad * 1.02) + 'px Jua, Pretendard, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(Math.max(0, Math.ceil(S.shotClock))), 0, rad * 0.04);
     ctx.restore();
   }
 
@@ -1066,9 +1156,93 @@
     S.attackFx = [];
   }
 
+  function resetClocks() {
+    S.shotClock = C.SHOT_TIME;
+    S.sinceDrop = 0;
+    S.dropWarn = 0;
+    S.ceilingKick = 0;
+    S.warnBeep = 0;
+  }
+
   function refill() {
     S.current = S.next;
     S.next = C.pickShotColor(S.grid, S.colorCount);
+    // 보드에 없는 색은 장전하지 않는다 — 남은 색만으로 클리어할 수 있게(오리지널 규칙)
+    var alive = C.colorsOnBoard(S.grid);
+    if (alive.length) {
+      if (alive.indexOf(S.current) < 0) S.current = alive[Math.floor(Math.random() * alive.length)];
+      if (alive.indexOf(S.next) < 0) S.next = alive[Math.floor(Math.random() * alive.length)];
+    }
+    S.shotClock = C.SHOT_TIME;
+  }
+
+  /* 천장이 한 줄 내려온다 — 시간·발수 어느 쪽이든 같은 연출 */
+  function dropCeilingNow(reason) {
+    if (S.phase !== 'playing' || !S.grid) return false;
+    S.sinceDrop = 0;
+    S.dropWarn = 0;
+    S.warnBeep = 0;
+    var pushed = C.pushCeiling(S.grid, S.colorCount, Math.random);
+    if (!pushed) {
+      S.lockFire = true;
+      setTimeout(function () { if (S.phase === 'playing') gameOver('천장이 끝까지 내려왔어요'); }, 380);
+      return false;
+    }
+    S.pushT = 0.32;
+    S.ceilingKick = 1;
+    S.shake = Math.max(S.shake, 0.9);
+    Snd.play('ceiling', { volume: 0.85 });
+    if (S.mode === 'arcade') {
+      S.arcadeLevel = 1 + Math.floor(S.shots / 18);
+      S.colorCount = Math.min(5, 4 + Math.floor(S.arcadeLevel / 2));
+      S.dropEvery = Math.max(4, 6 - Math.floor(S.arcadeLevel / 2));
+      S.dropSec = Math.max(9, 15 - S.arcadeLevel);
+    }
+    banner('천장이 내려와요!', reason === '시간' ? '시간이 지나 한 줄 내려왔어요' : '이제 ' + S.dropEvery + '발마다 한 줄씩', '#ff8fa0');
+    if (C.lowestOccupiedRow(S.grid) >= DANGER_ROW) {
+      S.lockFire = true;
+      setTimeout(function () { if (S.phase === 'playing') gameOver('방울이 너무 내려왔어요'); }, 420);
+    }
+    updateHud();
+    return true;
+  }
+
+  /* 남은 시간·발수로 천장이 흔들리고, 제한 시간이 끝나면 지금 방향으로 자동 발사 */
+  function updateClocks(dt) {
+    if (S.phase !== 'playing' || S.overlay || !S.grid) return;
+    if (S.dropSec > 0) {
+      S.sinceDrop += dt;
+      var secLeft = S.dropSec - S.sinceDrop;
+      var shotsLeft = S.dropEvery ? (S.dropEvery - (S.shots % S.dropEvery)) : null;
+      var warnNow = C.dropWarning(secLeft, shotsLeft);
+      if ((S.dropWarn > 0.55) !== (warnNow > 0.55)) { S.dropWarn = warnNow; updateHud(); }
+      else S.dropWarn = warnNow;
+      if (S.dropWarn > 0 && secLeft <= 3) {
+        S.warnBeep -= dt;
+        if (S.warnBeep <= 0) { S.warnBeep = 1; Snd.play('count', { volume: 0.2, rate: 0.85 }); }
+      } else {
+        S.warnBeep = 0;
+      }
+      if (secLeft <= 0 && !S.shot) dropCeilingNow('시간');   // 날아가는 방울이 있으면 착탄 뒤에
+    }
+    if (S.timeLimit && !S.shot && !S.lockFire) {
+      var before = Math.ceil(S.shotClock);
+      S.shotClock -= dt;
+      var nowSec = Math.ceil(S.shotClock);
+      if (nowSec !== before && nowSec > 0 && nowSec <= 5) {
+        Snd.play('count', { volume: 0.28, rate: 0.85 + (5 - nowSec) * 0.08 });
+      }
+      if (S.shotClock <= 0) autoFire();
+    }
+  }
+
+  function autoFire() {
+    S.shotClock = C.SHOT_TIME;
+    if (S.phase !== 'playing' || S.shot || S.lockFire || !S.grid) return;
+    banner('시간 초과!', '지금 방향으로 발사', '#ffd166');
+    Snd.play('count', { volume: 0.5, rate: 0.62 });
+    S.aim = S.aimTarget;
+    fire();
   }
 
   function startStage(idx) {
@@ -1080,10 +1254,12 @@
     S.grid = C.stageGrid(st);
     S.colorCount = st.colors;
     S.dropEvery = st.dropEvery;
+    S.dropSec = C.stageDropSec(idx);
     S.score = 0; S.shots = 0; S.combo = 0;
     S.aim = 0; S.aimTarget = 0; S.dragging = false;
     S.phase = 'playing';
     S.lockFire = false;
+    resetClocks();
     clearFx();
     S.current = C.pickShotColor(S.grid, S.colorCount);
     S.next = C.pickShotColor(S.grid, S.colorCount);
@@ -1101,12 +1277,14 @@
     S.stage = null;
     S.colorCount = 4;
     S.dropEvery = 6;
+    S.dropSec = C.stageDropSec(-1);
     S.arcadeLevel = 1;
     S.grid = C.arcadeGrid(4, 5, C.mulberry32((Date.now() & 0xffffff) ^ 0x9e3779b9));
     S.score = 0; S.shots = 0; S.combo = 0;
     S.aim = 0; S.aimTarget = 0; S.dragging = false;
     S.phase = 'playing';
     S.lockFire = false;
+    resetClocks();
     clearFx();
     S.current = C.pickShotColor(S.grid, S.colorCount);
     S.next = C.pickShotColor(S.grid, S.colorCount);
@@ -1196,7 +1374,7 @@
       addPopup(target.x, target.y - L.r * 0.6, '+' + fmt(res.score), '#fff0b8');
       if (res.popped.length >= 5) addPopup(target.x, target.y + L.r * 1.3, res.popped.length + '개 팡!', '#8ff8e2');
     } else {
-      Snd.play('bounce', { volume: 0.2, rate: 0.8 });
+      Snd.play('bounce', { volume: 0.22, rate: 0.8 });
     }
 
     if (res.dropped.length) {
@@ -1204,7 +1382,13 @@
       Snd.play('drop', { volume: 0.55 });
       banner('낙하!', res.dropped.length + '개가 떨어졌어요 +' + fmt(res.score), '#ffd166');
       S.shake = Math.max(S.shake, 0.45);
+      if (res.dropped.length >= 4) Snd.play('clear', { volume: 0.3, rate: 1.15 });
     }
+
+    // 오리지널 이름표: GREAT! · NICE! · 2배 보너스!
+    var label = C.comboLabel(res.popped.length, res.dropped.length, S.combo);
+    if (label) addPopup(target.x, target.y - L.r * 2.2, label, '#8ff8e2');
+    if (S.combo >= 5) addPopup(target.x, target.y - L.r * 3.4, '2배 보너스!', '#ffd166');
     if (S.combo >= 3) banner('콤보 x' + S.combo, '기세가 좋아요!', '#8ff8e2');
 
     if (S.mode === 'vs') {
@@ -1226,25 +1410,8 @@
       return;
     }
     if (S.dropEvery && S.shots % S.dropEvery === 0) {
-      var ok = C.pushCeiling(S.grid, S.colorCount, Math.random);
-      if (!ok) {
-        S.lockFire = true;
-        setTimeout(function () { if (S.phase === 'playing') gameOver('천장이 끝까지 내려왔어요'); }, 380);
-        return;
-      }
-      S.pushT = 0.3;
-      S.shake = 0.85;
-      Snd.play('bounce', { volume: 0.7, rate: 0.55 });
-      if (S.mode === 'arcade') {
-        S.arcadeLevel = 1 + Math.floor(S.shots / 18);
-        S.colorCount = Math.min(5, 4 + Math.floor(S.arcadeLevel / 2));
-        S.dropEvery = Math.max(4, 6 - Math.floor(S.arcadeLevel / 2));
-      }
-      banner('천장이 내려와요!', '이제 ' + S.dropEvery + '발마다 한 줄씩', '#ff8fa0');
-      if (C.lowestOccupiedRow(S.grid) >= DANGER_ROW) {
-        S.lockFire = true;
-        setTimeout(function () { if (S.phase === 'playing') gameOver('방울이 너무 내려왔어요'); }, 420);
-      }
+      dropCeilingNow('발수');
+      return;
     }
     updateHud();
   }
@@ -1309,6 +1476,7 @@
       : S.mode === 'arcade'
         ? '아케이드 · 레벨 ' + S.arcadeLevel
         : (S.stage ? '스테이지 ' + (S.stageIndex + 1) + ' · ' + S.stage.name : '퍼즐 버블');
+    if (S.phase === 'playing' && S.dropWarn > 0.55) label += ' · ⬇ 천장 임박';
     $('hud-stage').textContent = label;
     $('hud-score').textContent = fmt(S.score);
   }
@@ -1325,6 +1493,8 @@
     $('btn-sfx').classList.toggle('off', !Snd.sfxOn);
     $('chip-easy').classList.toggle('on', S.easy);
     $('chip-easy2').classList.toggle('on', S.easy);
+    $('chip-timer').classList.toggle('on', S.timeLimit);
+    $('chip-timer2').classList.toggle('on', S.timeLimit);
   }
 
   function showOverlay(id) {
@@ -1480,6 +1650,8 @@
 
     $('chip-easy').addEventListener('click', function () { toggleEasy(); });
     $('chip-easy2').addEventListener('click', function () { toggleEasy(); });
+    $('chip-timer').addEventListener('click', function () { toggleTimer(); });
+    $('chip-timer2').addEventListener('click', function () { toggleTimer(); });
 
     $('btn-bgm').addEventListener('click', function () { Snd.setBgm(!Snd.bgmOn); });
     $('btn-sfx').addEventListener('click', function () { Snd.setSfx(!Snd.sfxOn); if (Snd.sfxOn) Snd.play('pop', { volume: 0.3, rate: 1.3 }); });
@@ -1578,6 +1750,15 @@
       schedule();
     });
     if (window.visualViewport) window.visualViewport.addEventListener('resize', function () { layout(); });
+  }
+
+  function toggleTimer() {
+    S.timeLimit = !S.timeLimit;
+    store.set(K.timer, S.timeLimit ? '1' : '0');
+    S.shotClock = C.SHOT_TIME;
+    syncSoundButtons();
+    Snd.play('count', { volume: 0.35, rate: S.timeLimit ? 1.1 : 0.8 });
+    banner(S.timeLimit ? '10초 제한 켬' : '10초 제한 끔', S.timeLimit ? '시간이 다 되면 지금 방향으로 발사' : '천천히 겨눠도 돼요', S.timeLimit ? '#ffd166' : '#8ff8e2');
   }
 
   function toggleEasy() {
@@ -2022,8 +2203,19 @@
     api('GET', 'match/' + encodeURIComponent(VS.code)).then(function (st) {
       VS.busy = false;
       applyState(st);
-    }).catch(function () {
+    }).catch(function (e) {
       VS.busy = false;
+      if (e && (e.code === 'no_such_room' || e.code === 'not_in_room')) {
+        // 상대가 나가서 방이 사라졌다 → 로비로
+        vsNote('방이 닫혔어요 (상대가 나갔어요)');
+        stopVs();
+        S.mode = 'vs';
+        S.phase = 'menu';
+        showOverlay('ov-vs');
+        showVsPane('net');
+        openLobby();
+        return;
+      }
       vsNote('서버와 연결이 잠깐 끊겼어요');
     });
   }
@@ -2116,9 +2308,11 @@
     S.grid = C.arcadeGrid(4, 4, C.mulberry32(seed >>> 0));
     S.colorCount = 4;
     S.dropEvery = 0;
+    S.dropSec = 16;            // 대전도 시간이 지나면 천장이 내려온다
     S.score = 0; S.shots = 0; S.combo = 0;
     S.aim = 0; S.aimTarget = 0; S.dragging = false;
     S.lockFire = false;
+    resetClocks();
     clearFx();
     S.current = C.pickShotColor(S.grid, S.colorCount);
     S.next = C.pickShotColor(S.grid, S.colorCount);
@@ -2268,6 +2462,7 @@
 
   function checkIncoming() {
     if (S.phase !== 'playing' || !S.grid) { updateGarbageMeter(); return 0; }
+    if (S.shot) { updateGarbageMeter(); return 0; }   // 날아가는 방울이 있으면 착탄 뒤에 밀린다
     var pending = VS.kind === 'bot'
       ? Math.max(0, VS.bot.sentToMe - VS.me.applied)
       : Math.max(0, VS.incoming);
@@ -2395,8 +2590,17 @@
     if (S.shot) updateShot(dt);
     updateFx(dt);
     updateVs(dt);
+    updateClocks(dt);
     if (S.pushT > 0) S.pushT = Math.max(0, S.pushT - dt);
     if (S.shake > 0) S.shake = Math.max(0, S.shake - dt * 2.6);
+    if (S.ceilingKick > 0) S.ceilingKick = Math.max(0, S.ceilingKick - dt * 3.4);
+    // 마감선이 가까우면 BGM 이 살짝 조여 온다
+    if (S.grid && S.phase === 'playing') {
+      var tight = C.lowestOccupiedRow(S.grid) >= DANGER_ROW - C.DANGER_WARN_ROWS;
+      Snd.tempo(tight ? 1.07 : 1);
+    } else {
+      Snd.tempo(1);
+    }
   }
 
   function frame(now) {

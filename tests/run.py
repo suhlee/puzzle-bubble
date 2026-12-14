@@ -77,7 +77,7 @@ def _has_any(html, needles):
     assert any(n in html for n in needles), f"{needles} 중 아무것도 없음"
 
 
-SOUNDS = ["bgm", "shoot", "bounce", "pop", "drop", "clear", "gameover"]
+SOUNDS = ["bgm", "shoot", "bounce", "pop", "drop", "clear", "gameover", "ceiling", "count"]
 
 
 def _sounds_exist():
@@ -130,10 +130,10 @@ def run_page():
     check("점수 표기", lambda: (has("hud-score"), has("fmt(")))
     check("스테이지 목록 화면", lambda: has('id="stage-grid"'))
     check("일시정지 화면", lambda: has('id="ov-pause"'))
-    check("7개 사운드 모두 참조", lambda: _all_sounds(html))
+    check("9개 사운드 모두 참조", lambda: _all_sounds(html))
     check("외부 링크 없음", lambda: html.count("<a ") == 0)
     check("html 파일 크기 60KB 이상", lambda: os.path.getsize(os.path.join(ROOT, "index.html")) > 60000)
-    check("sounds/ 폴더에 7개 파일", _sounds_exist)
+    check("sounds/ 폴더에 9개 파일", _sounds_exist)
 
     # ---- 피클 대전(원격) ----
     check("모드 전환 탭(혼자 하기 / 피클 대전)",
@@ -151,6 +151,17 @@ def run_page():
     check("방해 규칙(4개 이상 콤보)", lambda: has("attackFor") and has("GARBAGE_ROW"))
     check("보드 스냅샷 인코딩", lambda: has("encodeBoard") and has("decodeBoard"))
     check("서버 시각 기준 카운트다운", lambda: has("start_ms") and has("skew"))
+
+    # ---- 오리지널 요소 ----
+    check("시간이 지나면 천장이 내려온다", lambda: has("dropCeilingNow") and has("S.dropSec"))
+    check("천장 내려오기 전 흔들림·경고", lambda: has("updateCeilShake") and has("dropWarn"))
+    check("천장 내려오는 '쿵' 소리", lambda: has("'ceiling'") and has("'count'"))
+    check("한 발 10초 제한 + 자동 발사", lambda: has("SHOT_TIME") and has("autoFire"))
+    check("제한 시간 on/off 칩", lambda: has('id="chip-timer"') and has("toggleTimer"))
+    check("제한 시간 링 표시", lambda: has("drawShotTimer"))
+    check("낙하·연쇄 이름표(GREAT/NICE)", lambda: has("comboLabel") and has("GREAT!"))
+    check("마감선 경고 연출(붉은 조임+BGM 템포)", lambda: has("drawDangerVignette") and has("tempo"))
+    check("보드에 없는 색은 장전하지 않음", lambda: has("colorsOnBoard") and has("alive.indexOf"))
 
 
 def _all_sounds(html):
@@ -203,7 +214,7 @@ def run_audio():
             assert os.path.exists(p), f"{s}.mp3 없음"
             assert os.path.getsize(p) > 1200, f"{s}.mp3 너무 작음"
 
-    check("7개 mp3 모두 존재", exists_all)
+    check("9개 mp3 모두 존재", exists_all)
 
     def bgm_len():
         d = ffprobe_duration(os.path.join(sdir, "bgm.mp3"))
@@ -263,7 +274,7 @@ def run_audio():
                 digests[s] = hashlib.md5(f.read()).hexdigest()
         assert len(set(digests.values())) == len(SOUNDS), "같은 소리가 중복됨"
 
-    check("효과음 7종이 모두 다른 소리", sfx_tones)
+    check("효과음 9종이 모두 다른 소리", sfx_tones)
 
 
 def run_backend():
