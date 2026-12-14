@@ -372,6 +372,64 @@
     return grid;
   }
 
+  /* ------------------------------------------------------------------ 대전 */
+
+  /* 방해(상대에게 보내는 압박) — 한 발에 4개 이상을 터뜨리거나 떨어뜨린 '큰 콤보'만 상대에게 간다.
+     방해방울 GARBAGE_ROW 개가 모이면 상대 보드에 한 줄이 밀려 내려온다. */
+  var GARBAGE_MAX = 6;      // 한 발에 보낼 수 있는 방해 최대치
+  var GARBAGE_ROW = 6;      // 방해 6개 = 한 줄
+
+  function attackFor(popped, dropped, combo) {
+    var p = popped >= 4 ? popped - 3 : 0;
+    var d = dropped >= 4 ? dropped - 3 : 0;
+    if (!p && !d) return 0;
+    var bonus = Math.min(3, Math.max(0, (combo || 1) - 1));   // 연쇄 콤보 보너스
+    return Math.min(GARBAGE_MAX, p + d + bonus);
+  }
+
+  /* 보드 → 문자열. 줄은 '/'로, 빈칸은 0. 14줄이면 최대 112자라 통신에 그대로 실어 보낼 수 있다. */
+  function encodeBoard(grid) {
+    if (!grid) return '';
+    var rows = [];
+    for (var r = 0; r < ROWS; r++) {
+      var s = '';
+      for (var c = 0; c < grid[r].length; c++) s += (grid[r][c] == null ? '0' : String(grid[r][c]));
+      rows.push(s);
+    }
+    return rows.join('/');
+  }
+
+  function decodeBoard(str) {
+    var grid = createGrid();
+    if (!str) return grid;
+    var rows = String(str).split('/');
+    for (var r = 0; r < ROWS && r < rows.length; r++) {
+      var row = rows[r];
+      for (var c = 0; c < grid[r].length && c < row.length; c++) {
+        var id = parseInt(row.charAt(c), 10);
+        grid[r][c] = (id >= 1 && id <= 9) ? id : null;
+      }
+    }
+    return grid;
+  }
+
+  /* 마감선까지 얼마나 찼는지 — 0(빈 보드) ~ 1(마감선) */
+  function dangerLevel(grid) {
+    var low = lowestOccupiedRow(grid);
+    if (low < 0) return 0;
+    return Math.max(0, Math.min(1, low / DANGER_ROW));
+  }
+
+  /* 방해 한 줄 밀어 넣기 — 천장이 내려오는 것과 같은 동작(맨 윗줄을 무작위 색으로 채움) */
+  function pushGarbage(grid, colorCount, rng) {
+    return pushCeiling(grid, colorCount, rng);
+  }
+
+  /* 방해를 몇 줄로 바꿀지 */
+  function garbageRows(pending) {
+    return Math.max(0, Math.floor((pending || 0) / GARBAGE_ROW));
+  }
+
   var API = {
     COLS: COLS, ROWS: ROWS, ROW_H: ROW_H, DANGER_ROW: DANGER_ROW,
     PALETTE: PALETTE, STAGES: STAGES,
@@ -383,6 +441,9 @@
     scoreFor: scoreFor, traceShot: traceShot, snapCell: snapCell, hitsBubble: hitsBubble,
     resolveShot: resolveShot, previewMatch: previewMatch, pushCeiling: pushCeiling,
     mulberry32: mulberry32, randomColor: randomColor, pickShotColor: pickShotColor, arcadeGrid: arcadeGrid,
+    GARBAGE_MAX: GARBAGE_MAX, GARBAGE_ROW: GARBAGE_ROW,
+    attackFor: attackFor, encodeBoard: encodeBoard, decodeBoard: decodeBoard,
+    dangerLevel: dangerLevel, pushGarbage: pushGarbage, garbageRows: garbageRows,
     colorOf: function (id) { return PALETTE[id - 1] || PALETTE[0]; }
   };
 

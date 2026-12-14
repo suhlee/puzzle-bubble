@@ -88,7 +88,7 @@ def _sounds_exist():
 
 
 def run_page():
-    print("\n[2/3] index.html 검사")
+    print("\n[2/4] index.html 검사")
     html = read_page()
 
     def has(needle, msg=None):
@@ -135,6 +135,23 @@ def run_page():
     check("html 파일 크기 60KB 이상", lambda: os.path.getsize(os.path.join(ROOT, "index.html")) > 60000)
     check("sounds/ 폴더에 7개 파일", _sounds_exist)
 
+    # ---- 피클 대전(원격) ----
+    check("모드 전환 탭(혼자 하기 / 피클 대전)",
+          lambda: has('id="tab-solo"') and has('id="tab-vs"') and has('data-mode="vs"'))
+    check("왼쪽 위 상대 미니 보드",
+          lambda: has('id="foe"') and has('id="foe-board"') and has('class="foe"'))
+    check("상대 점수·위험 게이지",
+          lambda: has('id="foe-score"') and has('id="foe-danger"') and has('위험!'))
+    check("내가 받을 방해 표시", lambda: has('id="gib-in"') and has('받을 방해'))
+    check("3 · 2 · 1 · 시작! 카운트", lambda: has('id="ov-count"') and has('id="count-num"'))
+    check("방 만들기 / 코드로 참가", lambda: has('id="btn-vs-create"') and has('id="vs-code"'))
+    check("준비 완료 → 동시 출발", lambda: has('id="btn-vs-ready"') and has("준비 완료"))
+    check("대전 결과 화면", lambda: has('id="ov-result"') and has('id="btn-rematch"'))
+    check("백엔드 호출(fetch api/)", lambda: has("fetch('api/"))
+    check("방해 규칙(4개 이상 콤보)", lambda: has("attackFor") and has("GARBAGE_ROW"))
+    check("보드 스냅샷 인코딩", lambda: has("encodeBoard") and has("decodeBoard"))
+    check("서버 시각 기준 카운트다운", lambda: has("start_ms") and has("skew"))
+
 
 def _all_sounds(html):
     assert "sounds/bgm.mp3" in html, "BGM 경로 없음"
@@ -177,7 +194,7 @@ def decode(path):
 
 
 def run_audio():
-    print("\n[3/3] 사운드 파일 검사 (sounds/*.mp3)")
+    print("\n[3/4] 사운드 파일 검사 (sounds/*.mp3)")
     sdir = os.path.join(ROOT, "sounds")
 
     def exists_all():
@@ -249,6 +266,32 @@ def run_audio():
     check("효과음 7종이 모두 다른 소리", sfx_tones)
 
 
+def run_backend():
+    print("\n[4/4] 대전 API (app.py)")
+    path = os.path.join(ROOT, "tests", "backend.test.py")
+    assert os.path.exists(os.path.join(ROOT, "app.py")), "app.py 없음"
+    proc = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                          cwd=ROOT, env={**os.environ, "PYTHONPATH": ROOT})
+    lines = (proc.stdout + proc.stderr).strip().splitlines()
+    ok_count = 0
+    for line in lines:
+        s = line.strip()
+        if s.startswith("test_") and s.endswith("ok"):
+            ok_count += 1
+            print("  ✓ " + s[:-3].strip())
+        elif s.startswith("FAIL:") or s.startswith("ERROR:"):
+            print("  ✗ " + s)
+    global PASS
+    PASS += ok_count
+    if proc.returncode != 0:
+        tail = "\n".join(lines[-14:])
+        FAIL.append("대전 API 테스트 실패\n" + tail)
+        print("  ✗ 실패 — 아래 로그")
+        print(tail)
+        return
+    print(f"  → {ok_count}개 통과")
+
+
 def main():
     only = set(a for a in sys.argv[1:] if a.startswith("--"))
     print("🫧 퍼즐 버블 테스트")
@@ -258,6 +301,8 @@ def main():
         run_page()
     if not only or "--audio" in only or "--all" in only:
         run_audio()
+    if not only or "--backend" in only or "--all" in only:
+        run_backend()
     total = PASS + len(FAIL)
     print(f"\n{'✅' if not FAIL else '❌'} {PASS}/{total} 통과")
     if FAIL:

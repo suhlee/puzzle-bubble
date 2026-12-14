@@ -242,5 +242,47 @@
     ok('위험선 상수', C.DANGER_ROW > 6 && C.DANGER_ROW < C.ROWS);
   })();
 
+  /* ---------------------------------------------------------- 대전 규칙 */
+  (function () {
+    eq('3개만 터뜨리면 방해 없음', C.attackFor(3, 0, 1), 0);
+    eq('4개면 방해 1', C.attackFor(4, 0, 1), 1);
+    eq('7개면 방해 4', C.attackFor(7, 0, 1), 4);
+    eq('떨어뜨리기 3개는 아직 없음', C.attackFor(3, 3, 1), 0);
+    eq('떨어뜨리기 4개면 방해 1', C.attackFor(0, 4, 1), 1);
+    ok('콤보가 붙으면 더 아프다', C.attackFor(4, 0, 3) > C.attackFor(4, 0, 1));
+    eq('한 발 최대치는 6', C.attackFor(20, 20, 9), C.GARBAGE_MAX);
+    eq('아무것도 안 터지면 0', C.attackFor(0, 0, 0), 0);
+  })();
+  (function () {
+    var g = C.stageGrid(C.STAGES[0]);
+    var s = C.encodeBoard(g);
+    ok('보드 문자열은 14줄', s.split('/').length, C.ROWS);
+    ok('빈칸은 0', s.indexOf('0') >= 0);
+    var back = C.decodeBoard(s);
+    eq('인코딩·디코딩 왕복', C.encodeBoard(back), s);
+    eq('왕복한 보드의 방울 수', C.countBubbles(back), C.countBubbles(g));
+    eq('빈 보드도 왕복', C.encodeBoard(C.decodeBoard('')), C.encodeBoard(C.createGrid()));
+    eq('빈 문자열이면 빈 보드', C.countBubbles(C.decodeBoard('')), 0);
+    ok('문자열 길이가 통신에 무난함', s.length <= 130, s.length);
+  })();
+  (function () {
+    var g = C.createGrid();
+    eq('빈 보드 위험도 0', C.dangerLevel(g), 0);
+    g[6][0] = 1;
+    close('6줄이면 위험도 절반', C.dangerLevel(g), 6 / C.DANGER_ROW);
+    g[C.DANGER_ROW][0] = 1;
+    eq('마감선이면 위험도 1', C.dangerLevel(g), 1);
+  })();
+  (function () {
+    var g = makeGrid([[0, 0, 1], [0, 1, 2]]);
+    var before = C.countBubbles(g);
+    eq('방해 한 줄이 내려온다', C.pushGarbage(g, 4, C.mulberry32(2)), true);
+    eq('방해는 8개가 늘어난다', C.countBubbles(g), before + 8);
+    eq('내 방울은 한 줄 아래로', g[1][0], 1);
+    eq('방해 6개는 한 줄', C.garbageRows(6), 1);
+    eq('방해 5개는 아직', C.garbageRows(5), 0);
+    eq('방해 13개는 두 줄', C.garbageRows(13), 2);
+  })();
+
   globalThis.__TEST_RESULT__ = { passed: passed, failed: failed, cases: cases, total: passed + failed.length };
 })();

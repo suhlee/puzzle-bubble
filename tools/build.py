@@ -3,7 +3,7 @@
 
 src/template.html 의 자리표시자에 style.css · bubble-core.js · app.js 를 끼워 넣어
 외부 요청이 하나도 없는 index.html 한 장을 만든다. 미니앱 폴더(mini-apps/puzzle-bubble)에도
-같은 파일과 sounds/ 를 복사한다.
+같은 파일과 sounds/, 그리고 대전 백엔드 app.py 를 복사한다.
 
 사용법: python3 tools/build.py
 """
@@ -44,6 +44,10 @@ def sync_mini_app() -> None:
     dst_sounds = os.path.join(MINI_DIR, "sounds")
     os.makedirs(MINI_DIR, exist_ok=True)
     shutil.copy2(os.path.join(ROOT, "index.html"), os.path.join(MINI_DIR, "index.html"))
+    # 원격 대전 백엔드는 페이지 바로 옆에 있어야 한다
+    app_py = os.path.join(ROOT, "app.py")
+    if os.path.exists(app_py):
+        shutil.copy2(app_py, os.path.join(MINI_DIR, "app.py"))
     if os.path.isdir(dst_sounds):
         shutil.rmtree(dst_sounds)
     os.makedirs(dst_sounds, exist_ok=True)
@@ -52,7 +56,7 @@ def sync_mini_app() -> None:
         if name.endswith(".mp3"):
             shutil.copy2(os.path.join(src_sounds, name), os.path.join(dst_sounds, name))
             n += 1
-    print(f"  ✔ mini-apps/puzzle-bubble/ (index.html + {n}개 사운드)")
+    print(f"  ✔ mini-apps/puzzle-bubble/ (index.html + app.py + {n}개 사운드)")
 
 
 def main() -> None:

@@ -24,8 +24,38 @@
     </div>
   </header>
 
+  <!-- 모드 전환: 혼자 하기 / 피클 대전 -->
+  <nav class="mode-tabs" id="mode-tabs" aria-label="모드 선택">
+    <button class="mode-tab on" data-mode="solo" id="tab-solo">🫧 혼자 하기</button>
+    <button class="mode-tab" data-mode="vs" id="tab-vs">⚔️ 피클 대전</button>
+  </nav>
+
   <main class="stage-wrap" id="stage-wrap">
     <canvas id="board"></canvas>
+
+    <!-- 대전 상대 정보 (왼쪽 위 · 뿌요뿌요식) -->
+    <aside class="foe" id="foe" hidden aria-label="상대 보드">
+      <div class="foe-top">
+        <span class="foe-pip"></span>
+        <span class="foe-name" id="foe-name">상대</span>
+        <span class="foe-state" id="foe-state">대기</span>
+      </div>
+      <canvas id="foe-board"></canvas>
+      <div class="foe-score"><b id="foe-score">0</b><span>점</span></div>
+      <div class="foe-gauges">
+        <div class="gauge"><i id="foe-danger"></i></div>
+        <div class="foe-foot">
+          <span id="foe-gib">→ 0</span>
+          <span class="warn" id="foe-warn">위험!</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 내가 받을 방해 -->
+    <div class="gib-in" id="gib-in" hidden>
+      <span id="gib-in-label">받을 방해 0/6</span>
+      <i id="gib-in-bar"></i>
+    </div>
 
     <!-- 시작 화면 -->
     <section class="overlay show" id="ov-menu">
@@ -43,6 +73,51 @@
           <div class="best">최고 <b id="menu-best">0</b>점 · 아케이드 <b id="menu-arcade-best">0</b>점</div>
         </div>
         <p class="howto">끌어서 조준하고 손을 떼면 발사!<br>대포나 NEXT 방울을 누르면 다음 방울과 바꿔요.</p>
+      </div>
+    </section>
+
+    <!-- 피클 대전 로비 -->
+    <section class="overlay" id="ov-vs">
+      <div class="ov-card vs-card">
+        <div class="ov-head">
+          <h2>⚔️ 피클 대전</h2>
+          <button class="x" id="btn-vs-close" aria-label="닫기">✕</button>
+        </div>
+
+        <div class="vs-pane" id="vs-pane-net">
+          <p class="tag small">같은 미니앱을 쓰는 피클과 실시간으로 겨뤄요.<br>상대가 먼저 죽으면 내 승리!</p>
+          <label class="field">
+            <span>내 이름</span>
+            <input id="vs-name" maxlength="10" placeholder="1P" autocomplete="off" />
+          </label>
+          <div class="row2">
+            <button class="btn primary" id="btn-vs-create">방 만들기</button>
+            <button class="btn" id="btn-vs-bot">연습 상대</button>
+          </div>
+          <div class="join-row">
+            <input id="vs-code" maxlength="5" placeholder="코드 5자" autocapitalize="characters" autocomplete="off" />
+            <button class="btn" id="btn-vs-join">참가</button>
+          </div>
+          <div class="room-list" id="vs-rooms"></div>
+          <p class="hint" id="vs-hint">상대와 함께 쓰려면 이 미니앱을 <b>⋯ → 공유 → 함께 쓰기</b>로 초대해야 해요.</p>
+        </div>
+
+        <div class="vs-pane" id="vs-pane-wait" hidden>
+          <p class="tag small" id="vs-wait-sub">상대를 기다리는 중…</p>
+          <div class="room-code" id="vs-room-code">-----</div>
+          <p class="tiny">이 코드를 부르면 상대가 들어올 수 있어요 · 길게 눌러 복사</p>
+          <button class="btn primary big" id="btn-vs-ready">준비 완료</button>
+          <div class="row2">
+            <button class="btn" id="btn-vs-leave">나가기</button>
+            <button class="btn" id="btn-vs-help">도움말</button>
+          </div>
+        </div>
+
+        <div class="vs-pane" id="vs-pane-bot" hidden>
+          <p class="tag small">혼자서 대전 화면을 미리 연습해요.<br>연습 상대는 방해를 막지 못해요.</p>
+          <button class="btn primary big" id="btn-bot-start">연습 대전 시작</button>
+          <button class="btn" id="btn-bot-back">돌아가기</button>
+        </div>
       </div>
     </section>
 
@@ -105,6 +180,31 @@
         </div>
       </div>
     </section>
+
+    <!-- 대전 결과 -->
+    <section class="overlay" id="ov-result">
+      <div class="ov-card center">
+        <div class="logo small" id="result-emoji">🏆</div>
+        <h2 id="result-title">이겼어요!</h2>
+        <p class="tag small" id="result-sub">상대보다 오래 버텼어요</p>
+        <div class="vs-score">
+          <div class="vs-side"><span class="lbl">나</span><b id="result-me">0</b></div>
+          <div class="vs-v">:</div>
+          <div class="vs-side"><span class="lbl" id="result-foe-name">상대</span><b id="result-foe">0</b></div>
+        </div>
+        <button class="btn primary big" id="btn-rematch">한 판 더</button>
+        <div class="row2">
+          <button class="btn" id="btn-result-lobby">로비로</button>
+          <button class="btn" id="btn-result-solo">혼자 하기</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3 · 2 · 1 · 시작! -->
+    <div class="count" id="ov-count" hidden>
+      <div class="count-num" id="count-num">3</div>
+      <div class="count-sub" id="count-sub">준비…</div>
+    </div>
   </main>
 
   <audio id="bgm" src="sounds/bgm.mp3" loop preload="auto" playsinline></audio>

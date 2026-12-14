@@ -32,7 +32,7 @@
 
   /* --------------------------------------------------------------- 저장 */
   var K = {
-    bgm: 'pb_bgm', sfx: 'pb_sfx', easy: 'pb_easy',
+    bgm: 'pb_bgm', sfx: 'pb_sfx', easy: 'pb_easy', name: 'pb_vs_name',
     best: 'pb_best', arcadeBest: 'pb_arcade_best', progress: 'pb_progress',
     stageBest: function (i) { return 'pb_stage_best_' + i; },
     stageStars: function (i) { return 'pb_stage_stars_' + i; }
@@ -99,8 +99,8 @@
 
   /* --------------------------------------------------------------- 상태 */
   var S = {
-    phase: 'menu',              // menu | playing | paused | clear | over
-    mode: 'stage',              // stage | arcade
+    phase: 'menu',              // menu | count | playing | paused | clear | over | result
+    mode: 'solo',               // solo | vs
     stageIndex: 0,
     stage: null,
     grid: null,
@@ -119,7 +119,7 @@
     aimTarget: 0,
     dragging: false,
     shot: null,
-    poppers: [], fallers: [], sparks: [], popups: [], banners: [], trail: [], impacts: [],
+    poppers: [], fallers: [], sparks: [], popups: [], banners: [], trail: [], impacts: [], attackFx: [],
     placeFx: null,
     recoil: 0,
     pushT: 0,
@@ -134,7 +134,7 @@
   /* --------------------------------------------------------------- 화면 */
   var cv = $('board');
   var ctx = cv.getContext('2d');
-  var L = { w: 0, h: 0, r: 20, left: 0, top: 0, cannonX: 0, cannonY: 0, dangerY: 0, nextX: 0, nextY: 0, nextR: 0 };
+  var L = { w: 0, h: 0, r: 20, left: 0, top: 0, cannonX: 0, cannonY: 0, dangerY: 0, nextX: 0, nextY: 0, nextR: 0, gutter: 0 };
 
   function layout() {
     var wrap = $('stage-wrap');
@@ -149,11 +149,15 @@
 
     var padX = 8, padTop = 10, padBottom = 4;
     var totalUnits = 1 + (DANGER_ROW + 1) * ROW_H + 6.5;      // 천장 여유 + 줄 + 대포 자리
-    var r = Math.min((w - padX * 2) / (COLS * 2), (h - padTop - padBottom) / totalUnits);
+    // 대전 중에는 왼쪽 위 상대 정보 패널 자리를 비워 두고 보드를 그 오른쪽에 놓는다
+    var gutter = (S.mode === 'vs' && VS.on) ? Math.round(clamp(w * 0.225, 64, 100)) + 6 : 0;
+    var availW = w - padX * 2 - gutter;
+    var r = Math.min(availW / (COLS * 2), (h - padTop - padBottom) / totalUnits);
     r = Math.max(10, r);
     L.r = r;
     L.w = w; L.h = h;
-    L.left = (w - COLS * 2 * r) / 2;
+    L.gutter = gutter;
+    L.left = padX + gutter + (availW - COLS * 2 * r) / 2;
     L.top = padTop + Math.max(0, (h - padTop - padBottom - totalUnits * r) * 0.35);
     L.dangerY = L.top + (1 + (DANGER_ROW + 0.5) * ROW_H) * r;
     L.cannonX = L.left + COLS * r;
@@ -163,6 +167,7 @@
     L.nextR = r * 0.88;
     spriteCache = {};
     makeBg();
+    if (S.mode === 'vs' && VS.on) sizeFoeCanvas();
   }
 
   function makeBg() {
@@ -910,6 +915,11 @@
       S.impacts[i].age += dt;
       if (S.impacts[i].age >= S.impacts[i].dur) S.impacts.splice(i, 1);
     }
+    for (i = S.attackFx.length - 1; i >= 0; i--) {
+      var af = S.attackFx[i];
+      af.t += dt;
+      if (af.t > af.dur) S.attackFx.splice(i, 1);
+    }
     if (S.trail.length) {
       for (i = 0; i < S.trail.length; i++) S.trail[i].age += dt;
       while (S.trail.length && S.trail[0].age > 0.28) S.trail.shift();
@@ -918,6 +928,15 @@
 
   function drawFx() {
     var i;
+    // 상대 미니 보드로 날아가는 방해 방울 (대전)
+    for (i = 0; i < S.attackFx.length; i++) {
+      var af = S.attackFx[i];
+      if (af.t < 0) continue;
+      var ak = clamp(af.t / af.dur, 0, 1);
+      var ax = (1 - ak) * (1 - ak) * af.x + 2 * (1 - ak) * ak * af.cx + ak * ak * af.tx;
+      var ay = (1 - ak) * (1 - ak) * af.y + 2 * (1 - ak) * ak * af.cy + ak * ak * af.ty;
+      drawSprite(spriteFor(af.colorId, af.size), ax, ay, 1 - ak * 0.35, 0.95 - ak * 0.35);
+    }
     // 꽂히는 순간의 짧은 충격 링 — 날아온 축으로 살짝 눌린 타원
     for (i = 0; i < S.impacts.length; i++) {
       var im = S.impacts[i];
@@ -1044,6 +1063,7 @@
   function clearFx() {
     S.poppers = []; S.fallers = []; S.sparks = []; S.popups = []; S.banners = []; S.impacts = [];
     S.trail = []; S.shot = null; S.placeFx = null; S.pushT = 0; S.shake = 0; S.recoil = 0;
+    S.attackFx = [];
   }
 
   function refill() {
@@ -1053,7 +1073,8 @@
 
   function startStage(idx) {
     var st = C.STAGES[idx];
-    S.mode = 'stage';
+    stopVs();
+    S.mode = 'solo';
     S.stageIndex = idx;
     S.stage = st;
     S.grid = C.stageGrid(st);
@@ -1067,11 +1088,14 @@
     S.current = C.pickShotColor(S.grid, S.colorCount);
     S.next = C.pickShotColor(S.grid, S.colorCount);
     showOverlay(null);
+    syncModeTabs();
+    layout();
     updateHud();
     banner('스테이지 ' + (idx + 1), st.name, '#8ff8e2');
   }
 
   function startArcade() {
+    stopVs();
     S.mode = 'arcade';
     S.stageIndex = -1;
     S.stage = null;
@@ -1087,6 +1111,8 @@
     S.current = C.pickShotColor(S.grid, S.colorCount);
     S.next = C.pickShotColor(S.grid, S.colorCount);
     showOverlay(null);
+    syncModeTabs();
+    layout();
     updateHud();
     banner('아케이드', '끝없이 터뜨려 최고 점수에 도전!', '#ffd166');
   }
@@ -1181,6 +1207,12 @@
     }
     if (S.combo >= 3) banner('콤보 x' + S.combo, '기세가 좋아요!', '#8ff8e2');
 
+    if (S.mode === 'vs') {
+      var atk = C.attackFor(res.popped.length, res.dropped.length, S.combo);
+      if (atk > 0) sendAttack(atk);
+      else vsSyncSoon();
+    }
+
     updateHud();
 
     if (res.cleared) {
@@ -1247,6 +1279,7 @@
   }
 
   function gameOver(reason) {
+    if (S.mode === 'vs') { vsLose(reason); return; }
     S.phase = 'over';
     Snd.play('gameover', { volume: 0.7 });
     var isBest;
@@ -1270,10 +1303,12 @@
 
   /* --------------------------------------------------------------- HUD */
   function updateHud() {
-    if (S.phase === 'menu') { $('hud-stage').textContent = '퍼즐 버블'; $('hud-score').textContent = '0'; return; }
-    var label = S.mode === 'arcade'
-      ? '아케이드 · 레벨 ' + S.arcadeLevel
-      : (S.stage ? '스테이지 ' + (S.stageIndex + 1) + ' · ' + S.stage.name : '퍼즐 버블');
+    if (S.phase === 'menu') { $('hud-stage').textContent = S.mode === 'vs' ? '피클 대전' : '퍼즐 버블'; $('hud-score').textContent = '0'; return; }
+    var label = S.mode === 'vs'
+      ? '피클 대전 · ' + (VS.foe.name || '상대')
+      : S.mode === 'arcade'
+        ? '아케이드 · 레벨 ' + S.arcadeLevel
+        : (S.stage ? '스테이지 ' + (S.stageIndex + 1) + ' · ' + S.stage.name : '퍼즐 버블');
     $('hud-stage').textContent = label;
     $('hud-score').textContent = fmt(S.score);
   }
@@ -1293,12 +1328,13 @@
   }
 
   function showOverlay(id) {
-    ['ov-menu', 'ov-stages', 'ov-pause', 'ov-clear', 'ov-over'].forEach(function (o) {
+    ['ov-menu', 'ov-vs', 'ov-stages', 'ov-pause', 'ov-clear', 'ov-over', 'ov-result'].forEach(function (o) {
       $(o).classList.toggle('show', o === id);
     });
     S.overlay = id;
-    if (S.phase !== 'playing') S.dragging = false;
+    if (S.phase !== 'playing' && S.phase !== 'count') S.dragging = false;
     if (id === 'ov-menu') refreshMenu();
+    syncModeTabs();
   }
 
   function refreshMenu() {
@@ -1405,13 +1441,31 @@
   });
 
   /* --------------------------------------------------------------- 버튼 */
-  function resume() { S.phase = 'playing'; showOverlay(null); }
+  function resume() {
+    if (S.mode === 'vs') {
+      if (S.phase === 'result') { showOverlay('ov-result'); return; }
+      S.phase = 'playing';
+      showOverlay(null);
+      syncModeTabs();
+      return;
+    }
+    S.phase = 'playing';
+    showOverlay(null);
+  }
   function pause() {
     if (S.phase !== 'playing') return;
     S.phase = 'paused';
-    $('pause-info').textContent = S.mode === 'arcade'
-      ? '아케이드 · ' + fmt(S.score) + '점'
-      : '스테이지 ' + (S.stageIndex + 1) + ' · ' + S.stage.name;
+    if (S.mode === 'vs') {
+      $('pause-info').textContent = '피클 대전 · ' + fmt(S.score) + '점';
+      $('btn-restart').hidden = true;
+      $('btn-quit').textContent = '대전 나가기';
+    } else {
+      $('pause-info').textContent = S.mode === 'arcade'
+        ? '아케이드 · ' + fmt(S.score) + '점'
+        : '스테이지 ' + (S.stageIndex + 1) + ' · ' + S.stage.name;
+      $('btn-restart').hidden = false;
+      $('btn-quit').textContent = '그만두기';
+    }
     showOverlay('ov-pause');
   }
 
@@ -1439,7 +1493,56 @@
       if (S.mode === 'arcade') startArcade(); else startStage(S.stageIndex);
     });
     $('btn-quit').addEventListener('click', function () {
+      if (S.mode === 'vs') {
+        vsLeave(false);
+        return;
+      }
       S.phase = 'menu'; clearFx(); showOverlay('ov-menu'); updateHud();
+    });
+
+    /* ---- 모드 전환 · 피클 대전 ---- */
+    $('tab-solo').addEventListener('click', function () { Snd.unlock(); setMode('solo'); });
+    $('tab-vs').addEventListener('click', function () { Snd.unlock(); setMode('vs'); });
+    $('btn-vs-close').addEventListener('click', function () { setMode('solo'); });
+    $('btn-vs-create').addEventListener('click', function () { Snd.unlock(); createRoom(); });
+    $('btn-vs-join').addEventListener('click', function () { Snd.unlock(); joinRoom($('vs-code').value); });
+    $('vs-code').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); joinRoom($('vs-code').value); }
+    });
+    $('vs-code').addEventListener('input', function () {
+      this.value = this.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+    });
+    $('btn-vs-bot').addEventListener('click', function () {
+      Snd.unlock();
+      showVsPane('bot');
+    });
+    $('btn-bot-start').addEventListener('click', function () { Snd.unlock(); startBot(); });
+    $('btn-bot-back').addEventListener('click', function () { showVsPane('net'); openLobby(); });
+    $('btn-vs-ready').addEventListener('click', function () { Snd.unlock(); vsReady(); });
+    $('btn-vs-leave').addEventListener('click', function () { vsLeave(false); });
+    $('btn-vs-help').addEventListener('click', function () {
+      vsNote('상대도 이 미니앱을 함께 쓰고 있어야 해요 — ⋯ → 공유 → 함께 쓰기', 4200);
+    });
+    $('btn-rematch').addEventListener('click', function () { Snd.unlock(); rematch(); });
+    $('btn-result-lobby').addEventListener('click', function () {
+      stopVs();
+      S.mode = 'vs';
+      S.phase = 'menu';
+      showOverlay('ov-vs');
+      showVsPane('net');
+      openLobby();
+      updateHud();
+      layout();
+    });
+    $('btn-result-solo').addEventListener('click', function () {
+      stopVs();
+      S.mode = 'solo';
+      S.phase = 'menu';
+      clearFx();
+      syncModeTabs();
+      showOverlay('ov-menu');
+      updateHud();
+      layout();
     });
 
     $('btn-next').addEventListener('click', function () {
@@ -1463,7 +1566,11 @@
 
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) { Snd.stopBgm(); if (S.phase === 'playing') pause(); }
-      else if (Snd.bgmOn) Snd.startBgm();
+      else {
+        if (Snd.bgmOn) Snd.startBgm();
+        // 대전 중이면 다시 보고 있는 순간의 상대 상태부터 맞춘다
+        if (VS.on && VS.kind === 'net' && (VS.status === 'playing' || VS.status === 'countdown')) vsSync();
+      }
     });
 
     window.addEventListener('resize', function () {
@@ -1480,6 +1587,799 @@
     Snd.play('pop', { volume: 0.35, rate: S.easy ? 1.2 : 0.9 });
   }
 
+  /* ================================================================ 피클 대전
+   *
+   * 혼자 하기(스테이지·아케이드)는 그대로 두고, 같은 미니앱을 함께 쓰는 두 피클이
+   * 방을 만들어 겨루는 모드. 화면 왼쪽 위에 상대의 실시간 미니 보드를 띄운다.
+   *   · 서버(app.py)가 방·준비·시작 시각을 들고, 클라이언트는 1.2초마다 스냅샷을 주고받는다
+   *   · 큰 콤보(4개 이상 터뜨리기/떨어뜨리기) → 상대에게 방해 → 6개 모이면 상대 보드에 한 줄
+   *   · 먼저 마감선에 닿는 쪽이 진다
+   */
+  var VS = {
+    on: false,
+    kind: '',                 // '' | 'net' | 'bot'
+    code: '',
+    slot: 0,
+    status: 'idle',           // idle | waiting | countdown | playing | finished
+    name: '',
+    seed: 0,
+    startAt: 0,               // 서버 시각(ms) 기준 시작 시각
+    skew: 0,                  // 서버 시각 - 내 시각
+    incoming: 0,
+    toFoe: 0,
+    boardReady: false,
+    resultShown: false,
+    busy: false,
+    countShown: '',
+    me: { sent: 0, applied: 0, dead: false, ready: false },
+    foe: { name: '상대', score: 0, grid: null, danger: 0, dead: false, joined: false, ready: false, stale: false, sent: 0 },
+    bot: { grid: null, sentToMe: 0, garbage: 0, score: 0, dead: false, t: 0, popT: 0 },
+    syncTimer: 0,
+    lobbyTimer: 0
+  };
+  var syncSoonT = 0;
+  var toastEl = null;
+  var foeBox = { w: 0, h: 0 };
+  var foeCtx = $('foe-board').getContext('2d');
+
+  /* ------------------------------------------------------------ 서버 통신 */
+  function api(method, path, body) {
+    var opt = { method: method, headers: {} };
+    if (body != null) {
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(body);
+    }
+    return fetch('api/' + path, opt).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (j) {
+        if (!res.ok || j.ok === false) {
+          var err = new Error(j.error || ('HTTP ' + res.status));
+          err.code = j.error || ('http' + res.status);
+          throw err;
+        }
+        return j;
+      });
+    });
+  }
+
+  function errText(e) {
+    var c = (e && e.code) || '';
+    if (c === 'room_full') return '그 방은 이미 두 명이에요';
+    if (c === 'no_such_room') return '그런 코드의 방이 없어요';
+    if (c === 'room_over') return '이미 끝난 방이에요';
+    if (c === 'not_in_room') return '그 방의 참가자가 아니에요';
+    return '연결을 확인해 주세요';
+  }
+
+  function vsNote(text, ms) {
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.className = 'vs-toast';
+      $('stage-wrap').appendChild(toastEl);
+    }
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    toastEl.style.animation = 'none';
+    void toastEl.offsetWidth;
+    toastEl.style.animation = '';
+    clearTimeout(toastEl._t);
+    toastEl._t = setTimeout(function () { toastEl.hidden = true; }, ms || 2800);
+  }
+
+  /* -------------------------------------------------------- 모드 · 패널 */
+  function syncModeTabs() {
+    var solo = S.mode !== 'vs';
+    $('tab-solo').classList.toggle('on', solo);
+    $('tab-vs').classList.toggle('on', !solo);
+    $('mode-tabs').hidden = (S.phase === 'playing' || S.phase === 'count' || S.phase === 'result');
+  }
+
+  function setMode(mode) {
+    if (S.phase === 'playing' || S.phase === 'count') return;
+    if (mode === 'solo') {
+      if (VS.kind === 'net' && VS.code) vsLeave(true);
+      stopVs();
+      S.mode = 'solo';
+      S.phase = 'menu';
+      clearFx();
+      syncModeTabs();
+      showOverlay('ov-menu');
+      updateHud();
+      layout();
+      return;
+    }
+    stopVs();
+    S.mode = 'vs';
+    S.phase = 'menu';
+    clearFx();
+    syncModeTabs();
+    showOverlay('ov-vs');
+    showVsPane('net');
+    openLobby();
+    updateHud();
+    layout();
+  }
+
+  function showVsPane(which) {
+    $('vs-pane-net').hidden = which !== 'net';
+    $('vs-pane-wait').hidden = which !== 'wait';
+    $('vs-pane-bot').hidden = which !== 'bot';
+  }
+
+  function foeStateText() {
+    if (S.phase === 'result') return VS.foe.dead ? '무너짐' : '끝';
+    if (VS.kind === 'net' && !VS.foe.joined) return '기다림';
+    if (S.phase === 'playing') {
+      if (VS.foe.stale) return '연결 끊김';
+      if (VS.foe.dead) return '무너짐';
+      return '';            // 평소에는 이름이 다 보이게 비워 둔다
+    }
+    return VS.foe.ready ? '준비' : '대기';
+  }
+
+  function syncFoePanel() {
+    var show = S.mode === 'vs' && VS.on &&
+      (S.phase === 'playing' || S.phase === 'count' || S.phase === 'paused' || S.phase === 'result');
+    $('foe').hidden = !show;
+    if (!show) {
+      $('gib-in').hidden = true;
+      return;
+    }
+    $('foe-name').textContent = VS.foe.name || '상대';
+    $('foe-state').textContent = foeStateText();
+    $('foe-score').textContent = fmt(VS.foe.score);
+    var d = clamp(VS.foe.danger || 0, 0, 1);
+    $('foe-danger').style.width = Math.round(d * 100) + '%';
+    $('foe').classList.toggle('danger', d >= 0.82 && S.phase === 'playing');
+    $('foe-gib').textContent = '→ ' + Math.max(0, VS.toFoe || 0);
+    if (!foeBox.w) sizeFoeCanvas();
+    else renderFoe();
+    updateGarbageMeter();
+  }
+
+  /* --------------------------------------------------- 상대 미니 보드(왼쪽 위) */
+  function sizeFoeCanvas() {
+    var cv2 = $('foe-board');
+    var w = Math.round(cv2.clientWidth || 0);
+    if (!w) return;
+    var h = Math.round(w * 1.46);
+    var dpr = Math.min(3, window.devicePixelRatio || 1);
+    cv2.width = Math.round(w * dpr);
+    cv2.height = Math.round(h * dpr);
+    cv2.style.height = h + 'px';
+    foeBox.w = w; foeBox.h = h;
+    foeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    renderFoe();
+  }
+
+  function miniBubble(g, x, y, rr, id) {
+    var col = C.colorOf(id);
+    var grad = g.createRadialGradient(x - rr * 0.34, y - rr * 0.4, rr * 0.08, x, y, rr * 1.05);
+    grad.addColorStop(0, col.light);
+    grad.addColorStop(0.5, col.mid);
+    grad.addColorStop(1, col.deep);
+    g.fillStyle = grad;
+    g.beginPath(); g.arc(x, y, rr * 0.97, 0, TAU); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.8)';
+    g.beginPath(); g.arc(x - rr * 0.3, y - rr * 0.34, Math.max(0.5, rr * 0.22), 0, TAU); g.fill();
+  }
+
+  function renderFoe() {
+    var w = foeBox.w, h = foeBox.h;
+    if (!w || !h) return;
+    var g = foeCtx;
+    var grid = VS.foe.grid;
+    g.clearRect(0, 0, w, h);
+    var unitsH = 2 + (C.ROWS - 1) * ROW_H;
+    var rr = Math.min(w / (COLS * 2), h / unitsH);
+    var ox = (w - COLS * 2 * rr) / 2;
+    var oy = (h - unitsH * rr) / 2 + rr;
+
+    // 격자 점 — 빈 칸 위치가 보이게
+    g.fillStyle = 'rgba(140, 205, 235, 0.13)';
+    for (var r = 0; r < C.ROWS; r++) {
+      for (var c = 0; c < C.colsInRow(r); c++) {
+        var p = C.cellPos(r, c);
+        g.beginPath();
+        g.arc(ox + p.x * rr, oy + (p.y - 1) * rr, Math.max(0.6, rr * 0.12), 0, TAU);
+        g.fill();
+      }
+    }
+
+    // 마감선
+    var dy = oy + (DANGER_ROW * ROW_H) * rr;
+    g.save();
+    g.setLineDash([rr * 0.6, rr * 0.5]);
+    g.lineWidth = 1;
+    g.strokeStyle = 'rgba(255,120,140,0.55)';
+    g.beginPath(); g.moveTo(ox - rr, dy); g.lineTo(ox + COLS * 2 * rr - rr, dy); g.stroke();
+    g.restore();
+
+    if (grid) {
+      for (var r2 = 0; r2 < C.ROWS; r2++) {
+        for (var c2 = 0; c2 < grid[r2].length; c2++) {
+          var id = grid[r2][c2];
+          if (id == null) continue;
+          var p2 = C.cellPos(r2, c2);
+          miniBubble(g, ox + p2.x * rr, oy + (p2.y - 1) * rr, rr, id);
+        }
+      }
+    } else {
+      g.fillStyle = 'rgba(157,185,204,0.65)';
+      g.font = '600 ' + Math.max(9, w * 0.12) + 'px Pretendard, sans-serif';
+      g.textAlign = 'center';
+      g.fillText(VS.kind === 'net' && !VS.foe.joined ? '기다리는 중' : '준비 중', w / 2, h / 2);
+    }
+
+    // 내가 보낸 방해가 쌓이는 자리 — 상대 보드 위쪽 테두리
+    if ((VS.toFoe || 0) > 0) {
+      g.fillStyle = 'rgba(255, 157, 176, 0.85)';
+      g.fillRect(ox - rr * 0.4, oy - rr * 0.55, Math.min(w - ox, (VS.toFoe / C.GARBAGE_ROW) * COLS * rr), Math.max(1.5, rr * 0.3));
+    }
+  }
+
+  function updateGarbageMeter() {
+    var el = $('gib-in');
+    if (!VS.on || S.phase !== 'playing') { el.hidden = true; return; }
+    var pending = VS.kind === 'bot'
+      ? Math.max(0, VS.bot.sentToMe - VS.me.applied)
+      : Math.max(0, VS.incoming);
+    if (pending <= 0) { el.hidden = true; return; }
+    el.hidden = false;
+    $('gib-in-label').textContent = '받을 방해 ' + pending + '/' + C.GARBAGE_ROW;
+    var f = (pending % C.GARBAGE_ROW) || C.GARBAGE_ROW;
+    $('gib-in-bar').style.transform = 'scaleX(' + (f / C.GARBAGE_ROW) + ')';
+  }
+
+  /* ---------------------------------------------------------- 로비(방 목록) */
+  function vsNameValue() {
+    var el = $('vs-name');
+    return el && el.value ? el.value.trim().slice(0, 10) : '';
+  }
+
+  function openLobby() {
+    showVsPane('net');
+    var el = $('vs-name');
+    if (el && !el.value) el.value = store.get(K.name, '');
+    loadLobby();
+    if (VS.lobbyTimer) clearInterval(VS.lobbyTimer);
+    VS.lobbyTimer = setInterval(loadLobby, 4500);
+  }
+
+  function loadLobby() {
+    if (S.overlay !== 'ov-vs' || VS.on) return;
+    if ($('vs-pane-net').hidden) return;
+    api('GET', 'lobby').then(function (res) {
+      renderRooms(res.rooms || [], res.mine);
+      var hint = $('vs-hint');
+      hint.classList.remove('err');
+      hint.textContent = '상대와 함께 쓰려면 이 미니앱을 ⋯ → 공유 → 함께 쓰기로 초대해야 해요.';
+    }).catch(function () {
+      renderRooms([], null);
+      var hint = $('vs-hint');
+      hint.classList.add('err');
+      hint.textContent = '지금은 서버에 연결할 수 없어요. 피클 앱에서 이 미니앱을 열면 대전할 수 있어요.';
+    });
+  }
+
+  function renderRooms(rooms, mine) {
+    var wrap = $('vs-rooms');
+    wrap.innerHTML = '';
+    var list = (rooms || []).filter(function (r) { return r.code !== mine; });
+    list.slice(0, 4).forEach(function (r) {
+      var b = document.createElement('button');
+      b.className = 'room-row';
+      var code = document.createElement('span');
+      code.className = 'rc';
+      code.textContent = r.code;
+      var nm = document.createElement('span');
+      nm.className = 'rn';
+      nm.textContent = (r.names && r.names.length ? r.names.join(', ') : '1P') + ' 기다리는 중';
+      var go = document.createElement('span');
+      go.className = 'go';
+      go.textContent = '참가';
+      b.appendChild(code); b.appendChild(nm); b.appendChild(go);
+      b.addEventListener('click', function () { joinRoom(r.code); });
+      wrap.appendChild(b);
+    });
+  }
+
+  function createRoom() {
+    VS.name = vsNameValue() || '1P';
+    store.set(K.name, VS.name);
+    var btn = $('btn-vs-create');
+    btn.disabled = true;
+    api('POST', 'match', { name: VS.name }).then(function (st) {
+      btn.disabled = false;
+      enterRoom(st);
+    }).catch(function (e) {
+      btn.disabled = false;
+      vsNote('방을 만들지 못했어요 — ' + errText(e));
+    });
+  }
+
+  function joinRoom(code) {
+    code = String(code || '').trim().toUpperCase();
+    if (code.length < 4) { vsNote('방 코드를 확인해 주세요'); return; }
+    VS.name = vsNameValue() || '2P';
+    store.set(K.name, VS.name);
+    api('POST', 'match/' + encodeURIComponent(code) + '/join', { name: VS.name }).then(function (st) {
+      enterRoom(st);
+    }).catch(function (e) {
+      vsNote(errText(e));
+    });
+  }
+
+  function enterRoom(st) {
+    VS.kind = 'net';
+    VS.on = true;
+    VS.code = st.code;
+    VS.slot = st.you.slot;
+    VS.seed = st.seed || 0;
+    VS.resultShown = false;
+    VS.boardReady = false;
+    if (VS.lobbyTimer) { clearInterval(VS.lobbyTimer); VS.lobbyTimer = 0; }
+    S.mode = 'vs';
+    S.phase = 'menu';
+    applyState(st);
+    showVsPane('wait');
+    showOverlay('ov-vs');
+    syncModeTabs();
+    syncFoePanel();
+    layout();
+    updateHud();
+    startVsTimer();
+  }
+
+  function updateWaitPane() {
+    $('vs-room-code').textContent = VS.code || '-----';
+    var foe = VS.foe.name || '상대';
+    var sub;
+    if (!VS.foe.joined) sub = '상대를 기다리는 중… 코드를 알려주세요';
+    else if (VS.me.ready && VS.foe.ready) sub = '곧 시작해요!';
+    else if (VS.foe.ready) sub = foe + ' 준비 완료 — 준비하면 시작!';
+    else if (VS.me.ready) sub = '준비 완료! ' + foe + '를 기다리는 중';
+    else sub = foe + '가 들어왔어요 — 둘 다 준비하면 시작!';
+    $('vs-wait-sub').textContent = sub;
+    var r = $('btn-vs-ready');
+    r.textContent = VS.me.ready ? '준비 취소' : '준비 완료';
+    r.classList.toggle('primary', !VS.me.ready);
+    $('foe-name').textContent = foe;
+  }
+
+  /* ------------------------------------------------------------- 서버 상태 */
+  function applyState(st) {
+    if (!st || st.ok === false) return;
+    VS.skew = (st.now || Date.now()) - Date.now();
+    if (st.code) VS.code = st.code;
+    if (st.seed && !VS.seed) VS.seed = st.seed;
+    if (st.you) {
+      VS.slot = st.you.slot || VS.slot;
+      VS.me.ready = !!st.you.ready;
+      VS.me.dead = !!st.you.dead;
+      if (typeof st.you.sent === 'number') VS.me.sent = Math.max(VS.me.sent, st.you.sent);
+    }
+    if (st.foe) {
+      var f = st.foe;
+      VS.foe.joined = !!f.joined;
+      VS.foe.name = f.name || '상대';
+      VS.foe.score = f.score || 0;
+      VS.foe.danger = f.danger || 0;
+      VS.foe.dead = !!f.dead;
+      VS.foe.ready = !!f.ready;
+      VS.foe.stale = !!f.stale && st.status === 'playing';
+      VS.foe.sent = f.sent || 0;
+      if (f.board) VS.foe.grid = C.decodeBoard(f.board);
+      else if (st.status === 'countdown' || st.status === 'waiting') VS.foe.grid = null;
+    }
+    VS.incoming = st.incoming || 0;
+    VS.toFoe = st.to_foe || 0;
+    VS.status = st.status || VS.status;
+    VS.startAt = st.start_ms || 0;
+
+    if (st.status === 'finished') {
+      if (!VS.resultShown) {
+        var won = st.winner === VS.slot;
+        showResult(won, won ? '상대가 먼저 무너졌어요' : (VS.me.dead ? '내가 먼저 무너졌어요' : '상대가 방을 나갔어요'));
+      }
+    } else if (st.status === 'countdown') {
+      if (S.phase !== 'count') {
+        S.phase = 'count';
+        VS.countShown = '';
+        showOverlay(null);
+        $('ov-count').hidden = false;
+        $('count-sub').textContent = '둘 다 준비 완료!';
+        prepareVsBoard();
+      }
+    } else if (st.status === 'playing') {
+      if (!VS.resultShown && (S.phase === 'count' || S.phase === 'menu' || S.phase === 'result')) startVsPlay();
+    } else {
+      if (S.phase !== 'menu') { S.phase = 'menu'; }
+      if (VS.on && !VS.resultShown) showVsPane('wait');
+      updateWaitPane();
+    }
+    syncFoePanel();
+    updateHud();
+  }
+
+  function startVsTimer() {
+    if (VS.syncTimer) clearInterval(VS.syncTimer);
+    VS.syncTimer = setInterval(vsHeartbeat, 1200);
+  }
+
+  function stopVsTimer() {
+    if (VS.syncTimer) { clearInterval(VS.syncTimer); VS.syncTimer = 0; }
+  }
+
+  function vsHeartbeat() {
+    if (!VS.on || VS.kind !== 'net') return;
+    if (VS.status === 'waiting') vsPoll();
+    else if (VS.status === 'countdown' || VS.status === 'playing') vsSync();
+  }
+
+  function vsPoll() {
+    if (VS.busy || !VS.code) return;
+    VS.busy = true;
+    api('GET', 'match/' + encodeURIComponent(VS.code)).then(function (st) {
+      VS.busy = false;
+      applyState(st);
+    }).catch(function () {
+      VS.busy = false;
+      vsNote('서버와 연결이 잠깐 끊겼어요');
+    });
+  }
+
+  function vsSync() {
+    if (VS.kind !== 'net' || !VS.code || VS.busy) return;
+    VS.busy = true;
+    api('POST', 'match/' + encodeURIComponent(VS.code) + '/sync', {
+      board: S.grid ? C.encodeBoard(S.grid) : '',
+      score: Math.round(S.score),
+      sent: Math.round(VS.me.sent),
+      consumed: Math.round(VS.me.applied),
+      dead: VS.me.dead ? 1 : 0,
+      name: VS.name
+    }).then(function (st) {
+      VS.busy = false;
+      applyState(st);
+      checkIncoming();
+    }).catch(function (e) {
+      VS.busy = false;
+      if (e && e.code === 'not_in_room') {
+        vsNote('이 방에서 나왔어요');
+        stopVs();
+        S.phase = 'menu';
+        showOverlay('ov-vs');
+        openLobby();
+      }
+    });
+  }
+
+  function vsSyncSoon() {
+    if (VS.kind !== 'net' || !VS.on) return;
+    if (syncSoonT) return;
+    syncSoonT = setTimeout(function () { syncSoonT = 0; vsSync(); }, 200);
+  }
+
+  function vsReady() {
+    if (!VS.code) return;
+    api('POST', 'match/' + encodeURIComponent(VS.code) + '/ready', { ready: !VS.me.ready }).then(function (st) {
+      applyState(st);
+      Snd.unlock();
+      Snd.play('pop', { volume: 0.4, rate: VS.me.ready ? 1.2 : 0.9 });
+    }).catch(function (e) {
+      vsNote(errText(e));
+    });
+  }
+
+  function stopVs() {
+    stopVsTimer();
+    if (VS.lobbyTimer) { clearInterval(VS.lobbyTimer); VS.lobbyTimer = 0; }
+    if (syncSoonT) { clearTimeout(syncSoonT); syncSoonT = 0; }
+    VS.on = false; VS.kind = ''; VS.code = ''; VS.slot = 0; VS.status = 'idle';
+    VS.me = { sent: 0, applied: 0, dead: false, ready: false };
+    VS.foe = { name: '상대', score: 0, grid: null, danger: 0, dead: false, joined: false, ready: false, stale: false, sent: 0 };
+    VS.bot = { grid: null, sentToMe: 0, garbage: 0, score: 0, dead: false, t: 0, popT: 0 };
+    VS.incoming = 0; VS.toFoe = 0;
+    VS.boardReady = false; VS.resultShown = false;
+    S.attackFx = [];
+    $('ov-count').hidden = true;
+    $('gib-in').hidden = true;
+    $('foe').hidden = true;
+    syncFoePanel();
+    layout();
+  }
+
+  function vsLeave(quiet) {
+    var code = VS.code;
+    if (VS.kind === 'net' && code) {
+      api('POST', 'match/' + encodeURIComponent(code) + '/leave', {}).catch(function () {});
+    }
+    stopVs();
+    S.mode = 'solo';
+    S.phase = 'menu';
+    syncModeTabs();
+    if (!quiet) {
+      S.mode = 'vs';
+      showOverlay('ov-vs');
+      showVsPane('net');
+      openLobby();
+      updateHud();
+      layout();
+    } else {
+      showOverlay('ov-menu');
+    }
+  }
+
+  /* ------------------------------------------------------------- 대전 진행 */
+  function prepareVsBoard() {
+    var seed = VS.seed || ((Date.now() & 0x7fffffff) ^ 0x51ed);
+    S.grid = C.arcadeGrid(4, 4, C.mulberry32(seed >>> 0));
+    S.colorCount = 4;
+    S.dropEvery = 0;
+    S.score = 0; S.shots = 0; S.combo = 0;
+    S.aim = 0; S.aimTarget = 0; S.dragging = false;
+    S.lockFire = false;
+    clearFx();
+    S.current = C.pickShotColor(S.grid, S.colorCount);
+    S.next = C.pickShotColor(S.grid, S.colorCount);
+    VS.me.sent = 0; VS.me.applied = 0; VS.me.dead = false;
+    VS.incoming = 0; VS.toFoe = 0;
+    VS.boardReady = true;
+    VS.resultShown = false;
+    if (VS.kind === 'bot') {
+      VS.bot.grid = C.arcadeGrid(4, 3, C.mulberry32((seed ^ 0x9e3779b9) >>> 0));
+      VS.bot.sentToMe = 0; VS.bot.garbage = 0; VS.bot.score = 0; VS.bot.dead = false;
+      VS.bot.t = 0; VS.bot.popT = 0;
+      VS.foe.name = '연습 상대';
+      VS.foe.grid = VS.bot.grid;
+      VS.foe.score = 0;
+      VS.foe.danger = C.dangerLevel(VS.bot.grid);
+      VS.foe.dead = false;
+      VS.foe.joined = true;
+    } else if (!VS.foe.grid) {
+      // 카운트다운 동안에도 상대 칸을 보여 준다 — 두 사람의 시작 보드는 같다
+      VS.foe.grid = C.decodeBoard(C.encodeBoard(S.grid));
+    }
+    updateHud();
+    syncFoePanel();
+  }
+
+  function startVsPlay() {
+    $('ov-count').hidden = true;
+    if (VS.resultShown) return;
+    if (!VS.boardReady) prepareVsBoard();
+    S.phase = 'playing';
+    VS.status = 'playing';
+    showOverlay(null);
+    syncFoePanel();
+    updateHud();
+    Snd.unlock();
+    banner('대전 시작!', (VS.foe.name || '상대') + '와 겨뤄요', '#8ff8e2');
+  }
+
+  function startBot() {
+    stopVs();
+    S.mode = 'vs';
+    S.phase = 'menu';
+    VS.on = true;
+    VS.kind = 'bot';
+    VS.slot = 1;
+    VS.seed = (Date.now() & 0x7fffffff) ^ 0x2f;
+    VS.resultShown = false;
+    layout();
+    prepareVsBoard();
+    startVsPlay();
+  }
+
+  function vsLose(reason) {
+    if (S.phase !== 'playing') return;
+    VS.me.dead = true;
+    Snd.play('gameover', { volume: 0.7 });
+    S.shake = Math.max(S.shake, 0.9);
+    if (VS.kind === 'net') vsSync();
+    showResult(false, reason || '내가 먼저 무너졌어요');
+  }
+
+  function showResult(won, reason) {
+    var wasShown = VS.resultShown;
+    VS.resultShown = true;
+    S.phase = 'result';    stopVsTimer();
+    VS.status = 'finished';
+    $('result-emoji').textContent = won ? '🏆' : '💧';
+    var t = $('result-title');
+    t.textContent = won ? '이겼어요!' : '아쉬워요';
+    t.className = won ? 'win' : 'lose';
+    $('result-sub').textContent = reason || '';
+    $('result-me').textContent = fmt(S.score);
+    $('result-foe-name').textContent = VS.foe.name || '상대';
+    $('result-foe').textContent = fmt(VS.foe.score);
+    showOverlay('ov-result');
+    syncModeTabs();
+    syncFoePanel();
+    updateHud();
+    if (!wasShown) Snd.play(won ? 'clear' : 'gameover', { volume: 0.7 });
+  }
+
+  function rematch() {
+    if (VS.kind === 'bot') {
+      stopVs();
+      startBot();
+      return;
+    }
+    api('POST', 'match/' + encodeURIComponent(VS.code) + '/rematch', {}).then(function (st) {
+      VS.me = { sent: 0, applied: 0, dead: false, ready: false };
+      VS.incoming = 0; VS.toFoe = 0;
+      VS.boardReady = false; VS.resultShown = false;
+      VS.seed = st.seed || VS.seed;
+      S.score = 0;
+      S.grid = null;
+      S.phase = 'menu';
+      applyState(st);
+      showVsPane('wait');
+      showOverlay('ov-vs');
+      startVsTimer();
+      layout();
+    }).catch(function (e) {
+      vsNote(errText(e));
+    });
+  }
+
+  /* ------------------------------------------------------- 콤보 → 상대 압박 */
+  function sendAttack(n) {
+    VS.me.sent += n;
+    if (VS.kind === 'bot') {
+      VS.bot.garbage += n;
+      while (VS.bot.garbage >= C.GARBAGE_ROW && VS.bot.grid) {
+        VS.bot.garbage -= C.GARBAGE_ROW;
+        C.pushGarbage(VS.bot.grid, 4, Math.random);
+      }
+      VS.foe.danger = C.dangerLevel(VS.bot.grid);
+      if (!VS.bot.dead && VS.bot.grid && C.lowestOccupiedRow(VS.bot.grid) >= DANGER_ROW) botDie();
+    } else {
+      VS.toFoe += n;
+      vsSyncSoon();
+    }
+    spawnAttackFx(n);
+    Snd.play('drop', { volume: 0.4, rate: 1.35 });
+    banner('방해 +' + n, '상대에게 날아갑니다', '#ff9db0');
+    syncFoePanel();
+  }
+
+  function spawnAttackFx(n) {
+    var from = toScreen({ x: COLS, y: (L.cannonY - L.top) / L.r - 3 });
+    var tx = 6 + (foeBox.w || 80) / 2;
+    var ty = 6 + (foeBox.h || 110) * 0.45;
+    var count = Math.min(4, Math.max(1, Math.round(n / 1.5)));
+    for (var i = 0; i < count; i++) {
+      S.attackFx.push({
+        x: from.x, y: from.y,
+        cx: (from.x + tx) / 2 + rand(-26, 26),
+        cy: Math.min(from.y, ty) - rand(40, 120),
+        tx: tx, ty: ty,
+        t: -i * 0.09, dur: rand(0.5, 0.74),
+        colorId: 1 + Math.floor(Math.random() * 5),
+        size: L.r * rand(0.45, 0.8)
+      });
+    }
+    var el = $('foe');
+    el.classList.add('hit');
+    setTimeout(function () { el.classList.remove('hit'); }, 260);
+  }
+
+  function checkIncoming() {
+    if (S.phase !== 'playing' || !S.grid) { updateGarbageMeter(); return 0; }
+    var pending = VS.kind === 'bot'
+      ? Math.max(0, VS.bot.sentToMe - VS.me.applied)
+      : Math.max(0, VS.incoming);
+    var rows = C.garbageRows(pending);
+    if (!rows) { updateGarbageMeter(); return 0; }
+    var pushed = 0;
+    for (var i = 0; i < rows; i++) {
+      if (!C.pushGarbage(S.grid, S.colorCount, Math.random)) break;
+      pushed++;
+    }
+    if (!pushed) { updateGarbageMeter(); return 0; }
+    VS.me.applied += pushed * C.GARBAGE_ROW;
+    if (VS.kind !== 'bot') VS.incoming = Math.max(0, VS.incoming - pushed * C.GARBAGE_ROW);
+    S.pushT = 0.3;
+    S.shake = Math.max(S.shake, 0.75);
+    Snd.play('bounce', { volume: 0.75, rate: 0.5 });
+    banner('방해 도착!', pushed + '줄이 밀려왔어요', '#ff8fa0');
+    updateGarbageMeter();
+    if (VS.kind === 'net') vsSyncSoon();
+    if (C.lowestOccupiedRow(S.grid) >= DANGER_ROW) vsLose('방해가 밀려와 마감선에 닿았어요');
+    return pushed;
+  }
+
+  /* ------------------------------------------------------------- 연습 상대 */
+  function botDie() {
+    VS.bot.dead = true;
+    VS.foe.dead = true;
+    VS.foe.danger = 1;
+    syncFoePanel();
+    if (S.phase === 'playing') {
+      VS.foe.score = VS.bot.score;
+      showResult(true, '연습 상대가 먼저 무너졌어요');
+    }
+  }
+
+  function botPlace() {
+    var grid = VS.bot.grid;
+    if (!grid) return;
+    var cand = [];
+    for (var r = 0; r < C.ROWS; r++) {
+      for (var c = 0; c < grid[r].length; c++) {
+        if (grid[r][c] != null) continue;
+        if (r === 0) { cand.push([r, c]); continue; }
+        var ns = C.neighbours(r, c), touch = false;
+        for (var i = 0; i < ns.length; i++) if (grid[ns[i][0]][ns[i][1]] != null) { touch = true; break; }
+        if (touch) cand.push([r, c]);
+      }
+    }
+    if (!cand.length) return;
+    var pick = cand[Math.floor(Math.random() * cand.length)];
+    grid[pick[0]][pick[1]] = 1 + Math.floor(Math.random() * 4);
+  }
+
+  function botPop() {
+    var grid = VS.bot.grid;
+    if (!grid) return;
+    for (var tries = 0; tries < 20; tries++) {
+      var r = Math.floor(Math.random() * (DANGER_ROW + 1));
+      var c = Math.floor(Math.random() * grid[r].length);
+      if (grid[r][c] == null) continue;
+      var cl = C.sameColorCluster(grid, r, c);
+      if (cl.length < 3) continue;
+      for (var i = 0; i < cl.length; i++) grid[cl[i][0]][cl[i][1]] = null;
+      VS.bot.score += cl.length * 14;
+      return;
+    }
+  }
+
+  function botTick(dt) {
+    var b = VS.bot;
+    if (!b.grid || b.dead) return;
+    b.t += dt;
+    b.popT += dt;
+    if (b.t >= 1.4) {
+      b.t = 0;
+      botPlace();
+      b.score += Math.round(rand(8, 26));
+      if (b.popT >= 6) { b.popT = 0; botPop(); }
+      if (Math.random() < 0.06 && S.phase === 'playing') {
+        b.sentToMe += 2;
+        vsNote((VS.foe.name || '상대') + '가 방해를 준비해요', 1400);
+      }
+      VS.foe.score = b.score;
+      VS.foe.danger = C.dangerLevel(b.grid);
+      VS.toFoe = Math.max(0, b.garbage);
+      if (!b.dead && C.lowestOccupiedRow(b.grid) >= DANGER_ROW) { botDie(); return; }
+      syncFoePanel();
+    }
+    checkIncoming();
+  }
+
+  /* --------------------------------------------------- 대전 한 틱 (count/봇) */
+  function updateVs(dt) {
+    if (!VS.on) return;
+    if (S.phase === 'count') {
+      var remain = VS.startAt - (Date.now() + VS.skew);
+      var text = remain <= 0 ? '시작!' : String(Math.max(1, Math.ceil(remain / 1000)));
+      if (text !== VS.countShown) {
+        VS.countShown = text;
+        var el = $('count-num');
+        el.textContent = text;
+        el.classList.remove('beat');
+        void el.offsetWidth;
+        el.classList.add('beat');
+        Snd.play(text === '시작!' ? 'clear' : 'pop', { volume: 0.45, rate: text === '시작!' ? 1.3 : 0.8 });
+      }
+      if (remain <= -400) startVsPlay();
+      return;
+    }
+    if (S.phase === 'playing' && VS.kind === 'bot') botTick(dt);
+  }
+
   /* --------------------------------------------------------------- 루프 */
   var last = 0, rafId = 0;
 
@@ -1494,6 +2394,7 @@
     if (S.recoil > 0) S.recoil = Math.max(0, S.recoil - dt * 7);
     if (S.shot) updateShot(dt);
     updateFx(dt);
+    updateVs(dt);
     if (S.pushT > 0) S.pushT = Math.max(0, S.pushT - dt);
     if (S.shake > 0) S.shake = Math.max(0, S.shake - dt * 2.6);
   }
@@ -1526,6 +2427,7 @@
     refreshMenu();
     updateHud();
     buildStageGrid();
+    syncModeTabs();
     showOverlay('ov-menu');
     schedule();
   }
@@ -1535,8 +2437,11 @@
 
   // 테스트·디버그용
   globalThis.__PB__ = {
-    S: S, L: L, C: C, fire: fire, startStage: startStage, startArcade: startArcade, layout: layout,
+    S: S, L: L, C: C, VS: VS, fire: fire, startStage: startStage, startArcade: startArcade, layout: layout,
     muzzle: function (a) { return muzzleUnit(a); }, aimAt: aimAt, setAimTarget: setAimTarget,
-    SHOT_SPEED: SHOT_SPEED, MUZZLE_LEN: MUZZLE_LEN
+    SHOT_SPEED: SHOT_SPEED, MUZZLE_LEN: MUZZLE_LEN,
+    setMode: setMode, startBot: startBot, applyState: applyState, sendAttack: sendAttack,
+    checkIncoming: checkIncoming, prepareVsBoard: prepareVsBoard, renderFoe: renderFoe,
+    createRoom: createRoom, joinRoom: joinRoom, vsReady: vsReady, vsSync: vsSync, showResult: showResult
   };
 })();
