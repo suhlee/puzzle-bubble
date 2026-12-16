@@ -177,13 +177,24 @@ def main() -> None:
         bb.screenshot(path=os.path.join(SHOT, "pb-vs-4-garbage.png"))
 
         print("[6] 한쪽이 무너지면 승패")
-        bb.evaluate("() => { __PB__.VS.me.dead = true; __PB__.showResult(false, '내가 먼저 무너졌어요'); }")
+        # B 보드를 마감선까지 채우고 실제로 한 발 쏘아 게임오버(vsLose → 서버 동기화)가 나게 한다
+        bb.bring_to_front()
+        bb.evaluate("""() => {
+          const S = __PB__.S;
+          for (let r = 10; r <= 12; r++) for (let c = 0; c < S.grid[r].length; c++) S.grid[r][c] = 2;
+          S.current = 1; S.next = 1; S.aim = 0.3; S.aimTarget = 0.3; S.timeLimit = false; S.dropSec = 9999;
+          S.shot = null; S.lockFire = false;
+        }""")
+        bb.evaluate("() => __PB__.fire()")
+        ok(wait_until(bb, "() => __PB__.S.phase === 'result'", 7000), "B 는 마감선에 닿아 무너진다")
+        a.bring_to_front()
         ok(wait_until(a, "() => __PB__.S.phase === 'result'", 9000), "A 는 결과 화면")
         ok("이겼" in a.evaluate("() => document.getElementById('result-title').textContent"), "A 가 승리")
         ok("아쉬" in bb.evaluate("() => document.getElementById('result-title').textContent"), "B 는 패배")
         a.screenshot(path=os.path.join(SHOT, "pb-vs-5-result.png"))
 
         print("[7] 연습 상대")
+        a.bring_to_front()
         a.click("#btn-result-lobby")
         a.wait_for_timeout(700)
         a.click("#btn-vs-bot")
@@ -197,8 +208,15 @@ def main() -> None:
         a.screenshot(path=os.path.join(SHOT, "pb-vs-6-bot.png"))
 
         print("[8] 혼자 하기는 그대로")
-        a.click("#tab-solo")
-        a.wait_for_timeout(500)
+        # 플레이 중에는 모드 탭이 숨는다 — 일시정지 → 대전 나가기 → 로비 닫기로 돌아온다
+        a.click("#btn-pause")
+        a.wait_for_timeout(250)
+        a.click("#btn-quit")
+        a.wait_for_timeout(800)
+        ok(a.is_visible("#ov-vs"), "대전 나가기 → 로비")
+        a.click("#btn-vs-close")
+        a.wait_for_timeout(450)
+        ok(a.is_visible("#ov-menu"), "로비 닫기 → 혼자 하기 메뉴")
         a.click("#btn-continue")
         a.wait_for_timeout(700)
         ok(a.evaluate("() => __PB__.S.phase") == "playing", "스테이지 시작")

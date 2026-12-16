@@ -1404,11 +1404,18 @@
       else vsSyncSoon();
     }
 
+
     updateHud();
 
     if (res.cleared) {
       S.lockFire = true;
-      setTimeout(function () { if (S.phase === 'playing') stageCleared(); }, 420);
+      if (S.mode === 'arcade') {
+        setTimeout(function () { if (S.phase === 'playing' && S.mode === 'arcade') arcadeCleared(); }, 420);
+      } else if (S.mode === 'vs') {
+        setTimeout(function () { if (S.phase === 'playing' && S.mode === 'vs') vsCleared(); }, 420);
+      } else {
+        setTimeout(function () { if (S.phase === 'playing') stageCleared(); }, 420);
+      }
       return;
     }
     if (C.lowestOccupiedRow(S.grid) >= DANGER_ROW) {
@@ -1420,6 +1427,29 @@
       dropCeilingNow('발수');
       return;
     }
+    updateHud();
+  }
+
+  /* 아케이드에서 보드를 다 비우면 — 웨이브 보너스와 함께 새 방울 무리가 내려온다 (끝없이 계속) */
+  function arcadeCleared() {
+    if (S.phase !== 'playing' || S.mode !== 'arcade' || !S.grid) return;
+    var bonus = 500;
+    S.score += bonus;
+    S.arcadeLevel = 1 + Math.floor(S.shots / 18);
+    S.colorCount = Math.min(5, 4 + Math.floor(S.arcadeLevel / 2));
+    S.dropEvery = Math.max(4, 6 - Math.floor(S.arcadeLevel / 2));
+    S.dropSec = Math.max(9, 15 - S.arcadeLevel);
+    var rows = Math.min(8, 4 + Math.floor(S.arcadeLevel / 2));
+    var seed = (((Date.now() & 0x7fffffff) ^ Math.imul(S.shots + 1, 2654435761)) >>> 0) || 1;
+    S.grid = C.arcadeGrid(S.colorCount, rows, C.mulberry32(seed));
+    S.combo = 0;
+    clearFx();
+    resetClocks();
+    S.lockFire = false;
+    S.current = C.pickShotColor(S.grid, S.colorCount);
+    S.next = C.pickShotColor(S.grid, S.colorCount);
+    Snd.play('clear', { volume: 0.65 });
+    banner('웨이브 클리어!', '새 방울이 나타나요 · 보너스 +' + fmt(bonus), '#8ff8e2');
     updateHud();
   }
 
@@ -1512,6 +1542,7 @@
     if (S.phase !== 'playing' && S.phase !== 'count') S.dragging = false;
     if (id === 'ov-menu') refreshMenu();
     syncModeTabs();
+    layout();      // 모드 탭이 숨거나 나타나면 화면 높이가 바뀐다 — 캔버스를 다시 맞춘다
   }
 
   function refreshMenu() {
@@ -1840,13 +1871,21 @@
     resultShown: false,
     busy: false,
     countShown: '',
-    me: { sent: 0, applied: 0, dead: false, ready: false },
+    me: { sent: 0, applied: 0, dead: false, cleared: false, ready: false },
     foe: { name: '상대', score: 0, grid: null, danger: 0, dead: false, joined: false, ready: false, stale: false, sent: 0 },
     bot: { grid: null, sentToMe: 0, garbage: 0, score: 0, dead: false, t: 0, popT: 0 },
     syncTimer: 0,
-    lobbyTimer: 0
+    lobbyTimer: 0,
+    resumeState: null         // 새로고침 뒤 서버에 남아 있던 내 보드·점수를 되살릴 때
   };
   var syncSoonT = 0;
+  var VS_RESUME_KEY = 'pb_vs_resume';
+  function rememberVsResume(code) {
+    try { if (code) sessionStorage.setItem(VS_RESUME_KEY, code); else sessionStorage.removeItem(VS_RESUME_KEY); } catch (e) { /* 저장을 못 해도 게임은 계속 */ }
+  }
+  function recallVsResume() {
+    try { return sessionStorage.getItem(VS_RESUME_KEY) || ''; } catch (e) { return ''; }
+  }
   var toastEl = null;
   var foeBox = { w: 0, h: 0 };
   var foeCtx = $('foe-board').getContext('2d');
@@ -2149,9 +2188,13 @@
     if (VS.lobbyTimer) { clearInterval(VS.lobbyTimer); VS.lobbyTimer = 0; }
     S.mode = 'vs';
     S.phase = 'menu';
+    rememberVsResume(VS.code);
     applyState(st);
-    showVsPane('wait');
-    showOverlay('ov-vs');
+    // 이미 시작된 방(새로고침 복구)이나 카운트다운이면 applyState 가 그 화면을 띄운다
+    if (S.phase === 'menu' && VS.status === 'waiting') {
+      showVsPane('wait');
+      showOverlay('ov-vs');
+    }
     syncModeTabs();
     syncFoePanel();
     layout();
@@ -2180,7 +2223,9 @@
     if (!st || st.ok === false) return;
     VS.skew = (st.now || Date.now()) - Date.now();
     if (st.code) VS.code = st.code;
-    if (st.seed && !VS.seed) VS.seed = st.seed;
+    // 대기·카운트다운 중에는 서버의 최신 시드를 따른다 — 둘 다 '한 판 더'를 누르면
+    // 두 번째 rematch 가 시드를 새로 뽑으므로, 먼저 누른 쪽도 시작 전에 그 시드를 받아야 같은 보드가 된다
+    if (st.seed && !VS.boardReady && (st.status === 'waiting' || st.status === 'countdown')) VS.seed = st.seed;
     if (st.you) {
       VS.slot = st.you.slot || VS.slot;
       VS.me.ready = !!st.you.ready;
@@ -2208,7 +2253,13 @@
     if (st.status === 'finished') {
       if (!VS.resultShown) {
         var won = st.winner === VS.slot;
-        showResult(won, won ? '상대가 먼저 무너졌어요' : (VS.me.dead ? '내가 먼저 무너졌어요' : '상대가 방을 나갔어요'));
+        var why;
+        if (won) {
+          why = VS.me.cleared ? '보드를 모두 비웠어요!' : (f && f.left ? '상대가 방을 나갔어요' : '상대가 먼저 무너졌어요');
+        } else {
+          why = VS.me.dead ? '내가 먼저 무너졌어요' : '상대가 보드를 모두 비웠어요';
+        }
+        showResult(won, why);
       }
     } else if (st.status === 'countdown') {
       if (S.phase !== 'count') {
@@ -2220,7 +2271,11 @@
         prepareVsBoard();
       }
     } else if (st.status === 'playing') {
-      if (!VS.resultShown && (S.phase === 'count' || S.phase === 'menu' || S.phase === 'result')) startVsPlay();
+      if (!VS.resultShown && (S.phase === 'count' || S.phase === 'menu' || S.phase === 'result')) {
+        VS.resumeState = st;
+        startVsPlay();
+        VS.resumeState = null;
+      }
     } else {
       if (S.phase !== 'menu') { S.phase = 'menu'; }
       if (VS.on && !VS.resultShown) showVsPane('wait');
@@ -2277,6 +2332,7 @@
       sent: Math.round(VS.me.sent),
       consumed: Math.round(VS.me.applied),
       dead: VS.me.dead ? 1 : 0,
+      cleared: VS.me.cleared ? 1 : 0,
       name: VS.name
     }).then(function (st) {
       VS.busy = false;
@@ -2300,6 +2356,16 @@
     syncSoonT = setTimeout(function () { syncSoonT = 0; vsSync(); }, 200);
   }
 
+  /* 승패가 정해진 순간의 동기화 — 그 사이 다른 요청이 날아가는 중이어도 반드시 한 번 더 보낸다 */
+  function vsSyncFinal() {
+    if (VS.kind !== 'net' || !VS.code) return;
+    if (VS.busy) {
+      if (!syncSoonT) syncSoonT = setTimeout(function () { syncSoonT = 0; vsSyncFinal(); }, 250);
+      return;
+    }
+    vsSync();
+  }
+
   function vsReady() {
     if (!VS.code) return;
     api('POST', 'match/' + encodeURIComponent(VS.code) + '/ready', { ready: !VS.me.ready }).then(function (st) {
@@ -2315,8 +2381,10 @@
     stopVsTimer();
     if (VS.lobbyTimer) { clearInterval(VS.lobbyTimer); VS.lobbyTimer = 0; }
     if (syncSoonT) { clearTimeout(syncSoonT); syncSoonT = 0; }
+    rememberVsResume('');
+    VS.resumeState = null;
     VS.on = false; VS.kind = ''; VS.code = ''; VS.slot = 0; VS.status = 'idle';
-    VS.me = { sent: 0, applied: 0, dead: false, ready: false };
+    VS.me = { sent: 0, applied: 0, dead: false, cleared: false, ready: false };
     VS.foe = { name: '상대', score: 0, grid: null, danger: 0, dead: false, joined: false, ready: false, stale: false, sent: 0 };
     VS.bot = { grid: null, sentToMe: 0, garbage: 0, score: 0, dead: false, t: 0, popT: 0 };
     VS.incoming = 0; VS.toFoe = 0;
@@ -2364,7 +2432,7 @@
     clearFx();
     S.current = C.pickShotColor(S.grid, S.colorCount);
     S.next = C.pickShotColor(S.grid, S.colorCount);
-    VS.me.sent = 0; VS.me.applied = 0; VS.me.dead = false;
+    VS.me.sent = 0; VS.me.applied = 0; VS.me.dead = false; VS.me.cleared = false;
     VS.incoming = 0; VS.toFoe = 0;
     VS.boardReady = true;
     VS.resultShown = false;
@@ -2386,10 +2454,32 @@
     syncFoePanel();
   }
 
+  function restoreVsState(st) {
+    // 새로고침 전 서버에 올라가 있던 내 보드·점수·주고받은 방해를 그대로 되살린다
+    var y = (st && st.you) || {};
+    if (typeof y.board === 'string' && y.board) {
+      var loaded = C.decodeBoard(y.board);
+      if (C.countBubbles(loaded) > 0) S.grid = loaded;
+    }
+    if (typeof y.score === 'number') S.score = y.score;
+    if (typeof y.sent === 'number') VS.me.sent = y.sent;
+    if (typeof y.consumed === 'number') VS.me.applied = y.consumed;
+    VS.incoming = st.incoming || 0;
+    VS.toFoe = st.to_foe || 0;
+    VS.me.cleared = false;
+    S.current = C.pickShotColor(S.grid, S.colorCount);
+    S.next = C.pickShotColor(S.grid, S.colorCount);
+    S.lockFire = false;
+    updateHud();
+  }
+
   function startVsPlay() {
     $('ov-count').hidden = true;
     if (VS.resultShown) return;
-    if (!VS.boardReady) prepareVsBoard();
+    if (!VS.boardReady) {
+      prepareVsBoard();
+      if (VS.resumeState) restoreVsState(VS.resumeState);
+    }
     S.phase = 'playing';
     VS.status = 'playing';
     showOverlay(null);
@@ -2418,8 +2508,26 @@
     VS.me.dead = true;
     Snd.play('gameover', { volume: 0.7 });
     S.shake = Math.max(S.shake, 0.9);
-    if (VS.kind === 'net') vsSync();
+    if (VS.kind === 'net') vsSyncFinal();
     showResult(false, reason || '내가 먼저 무너졌어요');
+  }
+
+  /* 대전에서 내 보드를 모두 비웠을 때 — 원작처럼 그 판의 승리 */
+  function vsCleared() {
+    if (S.phase !== 'playing') return;
+    if (VS.kind === 'bot') {
+      VS.bot.dead = true;
+      VS.foe.dead = true;
+      VS.foe.danger = 1;
+      showResult(true, '보드를 모두 비웠어요!');
+      return;
+    }
+    if (VS.kind === 'net') {
+      VS.me.cleared = true;
+      Snd.play('clear', { volume: 0.8 });
+      vsSyncFinal();
+      showResult(true, '보드를 모두 비웠어요!');
+    }
   }
 
   function showResult(won, reason) {
@@ -2449,7 +2557,7 @@
       return;
     }
     api('POST', 'match/' + encodeURIComponent(VS.code) + '/rematch', {}).then(function (st) {
-      VS.me = { sent: 0, applied: 0, dead: false, ready: false };
+      VS.me = { sent: 0, applied: 0, dead: false, cleared: false, ready: false };
       VS.incoming = 0; VS.toFoe = 0;
       VS.boardReady = false; VS.resultShown = false;
       VS.seed = st.seed || VS.seed;
@@ -2664,6 +2772,18 @@
 
   function schedule() { if (!rafId) rafId = requestAnimationFrame(frame); }
 
+  /* 새로고침으로 페이지가 다시 열렸을 때 — 이전에 들어가 있던 대전 방이 아직 살아 있으면 그리로 돌아간다 */
+  function resumeVsIfAny() {
+    var code = recallVsResume();
+    if (!code || !/^[A-Z0-9]{4,5}$/.test(code)) return;
+    api('POST', 'match/' + encodeURIComponent(code) + '/join', { name: store.get(K.name, '') || '1P' }).then(function (st) {
+      if (!st || st.ok === false || st.status === 'finished') { rememberVsResume(''); return; }
+      VS.name = (st.you && st.you.name) || store.get(K.name, '') || '1P';
+      VS.seed = st.seed || 0;
+      enterRoom(st);
+    }).catch(function () { rememberVsResume(''); });
+  }
+
   /* --------------------------------------------------------------- 시작 */
   function boot() {
     Snd.init();
@@ -2682,6 +2802,7 @@
     buildStageGrid();
     syncModeTabs();
     showOverlay('ov-menu');
+    resumeVsIfAny();
     schedule();
   }
 

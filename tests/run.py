@@ -164,6 +164,14 @@ def run_page():
     check("마감선 경고 연출(붉은 조임+BGM 템포)", lambda: has("drawDangerVignette") and has("tempo"))
     check("보드에 없는 색은 장전하지 않음", lambda: has("colorsOnBoard") and has("alive.indexOf"))
 
+    # ---- 전체 점검에서 고친 것들 ----
+    check("아케이드 보드 클리어 → 새 웨이브(끝없이 계속)", lambda: has("arcadeCleared") and has("웨이브 클리어"))
+    check("대전에서 보드 클리어 → 그 판 승리", lambda: has("vsCleared") and has("cleared: VS.me.cleared"))
+    check("승패 동기화 재시도(vsSyncFinal)", lambda: has("vsSyncFinal"))
+    check("새로고침하면 대전 방 복구(sessionStorage)", lambda: has("pb_vs_resume") and has("resumeVsIfAny") and has("restoreVsState"))
+    check("모드 탭이 바뀌면 캔버스 다시 배치", lambda: has("syncModeTabs();\n    layout();"))
+    check("시작 화면 도움말이 새 조작과 일치", lambda: has("NEXT 방울을 누르면 다음 방울과 바꿔요") and "대포나 NEXT 방울을 누르면" not in html)
+
 
 def _swap_only_on_next(html):
     """색 교체는 NEXT 구슬 히트박스에서만. 대포·보드에서 swap() 가 불리면 안 된다."""

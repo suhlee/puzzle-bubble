@@ -358,7 +358,7 @@ def ready_match(code: str):
 
 @app.post("/api/match/<code>/sync")
 def sync_match(code: str):
-    """내 보드 스냅샷 · 점수 · 보낸 방해 · 받은 방해를 올리고 상대 것을 받아 온다."""
+    """내 보드 스냅샷 · 점수 · 보낸 방해 · 받은 방해 · 탈락/보드 클리어를 올리고 상대 것을 받아 온다."""
     user = me_id()
     code = (code or "").strip().upper()
     data = body_json()
@@ -392,11 +392,13 @@ def sync_match(code: str):
                 user,
             ),
         )
-        # 내가 죽었으면 이 방은 끝난다 — 상대가 이긴다
-        if data.get("dead") and m["status"] in ("countdown", "playing"):
-            winner = 3 - mine["slot"] if conn.execute(
-                "SELECT COUNT(*) AS n FROM players WHERE code=?", (code,)
-            ).fetchone()["n"] >= 2 else 0
+        # 내가 죽었으면 이 방은 끝난다 — 상대가 이긴다. 내 보드를 모두 비웠으면 내가 이긴다.
+        seats = conn.execute("SELECT COUNT(*) AS n FROM players WHERE code=?", (code,)).fetchone()["n"]
+        if m["status"] in ("countdown", "playing") and (data.get("dead") or data.get("cleared")):
+            if data.get("dead"):
+                winner = 3 - mine["slot"] if seats >= 2 else 0
+            else:
+                winner = mine["slot"] if seats >= 2 else 0
             conn.execute("UPDATE matches SET status='finished', winner=?, finished_at=? WHERE code=?",
                          (winner, time.time(), code))
         elif promote:

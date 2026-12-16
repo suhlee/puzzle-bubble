@@ -223,6 +223,22 @@ class VsApiTest(unittest.TestCase):
         _, me = self.call("GET", f"/api/match/{code}", "u1")
         self.assertEqual(me["winner"], 2)
 
+    def test_clearing_board_ends_match_and_owner_wins(self):
+        code, _ = self.start_pair()
+        self.sync(code, "u1", board="0" * 8, cleared=1, score=700)
+        _, st = self.call("GET", f"/api/match/{code}", "u2")
+        self.assertEqual(st["status"], "finished")
+        self.assertEqual(st["winner"], 1, "보드를 모두 비운 쪽이 이긴다")
+        _, me = self.call("GET", f"/api/match/{code}", "u1")
+        self.assertEqual(me["winner"], 1)
+
+    def test_cleared_sync_does_not_override_dead_winner(self):
+        code, _ = self.start_pair()
+        self.sync(code, "u1", dead=1)
+        _, st = self.sync(code, "u2", board="0" * 8, cleared=1)
+        self.assertEqual(st["status"], "finished")
+        self.assertEqual(st["winner"], 2, "이미 죽어서 끝난 판은 그대로 둔다")
+
     def test_leaving_mid_game_gives_win_to_other(self):
         code, _ = self.start_pair()
         self.call("POST", f"/api/match/{code}/leave", "u1", {})
